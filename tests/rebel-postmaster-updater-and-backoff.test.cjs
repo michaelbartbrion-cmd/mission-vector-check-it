@@ -19,7 +19,7 @@ function launch(open){
 function bridge(responses){
   let calls=[],delays=[],traces=[];
   const context={
-    cfg:()=>({endpoint:'https://base44.app/authorized',deviceId:'test-device',token:'test-token'}),
+    URL,cfg:()=>({endpoint:'https://base44.app/authorized',deviceId:'test-device',token:'test-token'}),
     DEFAULT_ENDPOINT:'https://base44.app/authorized',
     clean:x=>String(x||'').trim(),
     trace:(...args)=>traces.push(args),
@@ -30,7 +30,7 @@ function bridge(responses){
       else o.onload({status:next.status,responseText:JSON.stringify(next.body||{})});}
   };
   vm.runInNewContext('function apiOnce('+apiJs,context);
-  return {run:()=>vm.runInNewContext("api('POST',{mailboxId:'fixture',folderId:'fixture-folder'})",context),calls,delays,traces};
+  return {readReceipt:id=>context.api('GET',null,id),run:()=>vm.runInNewContext("api('POST',{mailboxId:'fixture',folderId:'fixture-folder'})",context),calls,delays,traces};
 }
 
 test('Update opens real managed raw .user.js installer, not broken Tampermonkey utilities',()=>{
@@ -84,4 +84,17 @@ test('source retains canonical logo, only authorized endpoint and read-only poli
  assert.match(source,/const REBEL_SYMBOL_HTML="<img/);
  assert.match(source,/data:image\/png;base64/);
  assert.doesNotMatch(source,/\.click\(\).*sendMessage/);
+});
+
+test('receipt recovery uses a GET to the existing bridge with only the opaque capture ID',async()=>{
+ const h=bridge([{status:200,body:{ok:true,found:true,captureId:'workmail:1795960000000:abc123',messages:10}}]);
+ const out=await h.readReceipt('workmail:1795960000000:abc123');
+ assert.equal(out.found,true);assert.equal(h.calls.length,1);
+ const call=h.calls[0],url=new URL(call.url);
+ assert.equal(call.method,'GET');assert.equal(call.data,undefined);
+ assert.equal(url.origin,'https://base44.app');assert.equal(url.pathname,'/authorized');
+ assert.equal(url.searchParams.get('action'),'postmaster-capture-receipt');
+ assert.equal(url.searchParams.get('captureId'),'workmail:1795960000000:abc123');
+ assert.equal(Array.from(url.searchParams.keys()).length,2);
+ assert.equal(call.headers['X-Rebel-Device-ID'],'test-device');
 });
