@@ -89,3 +89,17 @@ test('startup resumes interrupted exact mailbox only after the Outlook identity 
  const manual=fixture();manual.setScope('a','inbox');manual.state.busy=true;await manual.ctx.tryBootResume();manual.state.busy=false;await manual.ctx.tryBootResume();assert.equal(manual.calls.length,0);
  const f=fixture({mailboxStatus:'pending'});f.setScope('a','other');await f.ctx.tryBootResume();assert.equal(f.calls.length,0);f.setScope('a','inbox');await f.ctx.tryBootResume();assert.deepEqual(f.calls,[['folder',false]]);
 });
+
+test('ordinary startup recovers a previously read terminal receipt once without native readiness, but respects pause and exact scope',async()=>{
+ const start=source.indexOf('function bootResumeIntent('),end=source.indexOf('function startUiWatchdog()',start);
+ let account='wrong',folder='other',calls=0,locked=false,native=0;const ms={mailboxId:'a',status:'complete_with_errors'},cs={mailboxId:'a',folderKey:'k',status:'error',pendingCompletionReceipt:{workEmailIngestionState:{syncStatus:'complete'}}};
+ const ctx={state:{busy:false},document:{visibilityState:'hidden'},paired:()=>true,mailboxId:()=>account,selectedFolderCandidate:()=>({key:folder}),mailboxState:()=>ms,crawlState:()=>cs,crawlMatchesPage:c=>c.mailboxId===account&&c.folderKey===folder,navigator:{locks:{request:async(_n,_o,cb)=>cb(locked?null:{})}},sourceAvailability:()=>{native++;throw Error('native list not needed')},pendingDeferredTarget:()=>null,syncManualFolderWithManifest:async()=>{calls++;delete cs.pendingCompletionReceipt;cs.status='complete'},runFolderSync:async()=>{throw Error('unexpected native scan')},runMailboxSync:async()=>{throw Error('unexpected native scan')},trace:()=>{},clean:String};
+ vm.createContext(ctx);vm.runInContext(source.slice(start,end),ctx);
+ ctx.armBootResume(ms,cs);await ctx.tryBootResume();assert.equal(calls,0);
+ account='a';await ctx.tryBootResume();assert.equal(calls,0);
+ folder='k';locked=true;await ctx.tryBootResume();assert.equal(calls,0);
+ locked=false;await ctx.tryBootResume();await ctx.tryBootResume();assert.equal(calls,1);assert.equal(native,0);
+ cs.status='error';cs.pendingCompletionReceipt={};ms.status='paused';assert.equal(ctx.bootResumeIntent(ms,cs),null);
+ ms.status='complete_with_errors';cs.status='paused';assert.equal(ctx.bootResumeIntent(ms,cs),null);
+ cs.status='error';delete cs.pendingCompletionReceipt;assert.equal(ctx.bootResumeIntent(ms,cs),null);
+});
