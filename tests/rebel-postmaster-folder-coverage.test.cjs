@@ -70,3 +70,17 @@ test('observed Outlook accessible description with unread suffix exposes total, 
  assert.equal(h.ctx.explicitFolderItemCount({'aria-description':'Inbox - 1,203 items (998 unread)'}),1203);
  assert.equal(h.ctx.explicitFolderItemCount({'aria-description':'Junk Email - 747 items (728 unread)','aria-label':'Junk Email 212 items'}),null);
 });
+
+test('older retained checkpoint count above the current native total cannot certify complete',()=>{
+ const h=harness();h.select('inbox','Inbox 2 items');const checkpoint={seen:['a','b','old']};
+ assert.throws(()=>h.ctx.assertFolderCoverage(checkpoint),/Current membership changed/);
+ assert.deepEqual(checkpoint.seen,['a','b','old']);
+ h.setCandidates([['inbox','Inbox 2 items']]);
+ const ms={mailboxId:'mailbox-A',status:'complete',folders:[{key:'inbox',status:'complete',indexedCount:3}]};
+ assert.equal(h.ctx.requeueShortCompletedFolders(ms),1);assert.equal(ms.folders[0].indexedCount,3);assert.equal(ms.status,'complete_with_errors');
+});
+test('complete empty and non-scrolling results reconcile current membership without erasing archive',()=>{
+ const body=source.slice(source.indexOf('async function runFolderSync('),source.indexOf('function hiddenNativeSourceError('));
+ assert.match(body,/stableEmpty&&crawlMatchesPage\(s\).*?count!==null&&count!==0.*?s\.seen=\[\];s\.lastKey='';s\.emptyWitness=true/);
+ assert.match(body,/currentKeys\.some\(key=>!s\.seen\.includes\(key\)\).*?count!==currentKeys\.length.*?s\.seen=currentKeys/);
+});
