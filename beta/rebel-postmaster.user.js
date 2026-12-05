@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rebel Postmaster
 // @namespace    mission-vector-check-it-rebel-postmaster
-// @version      1.2.38
+// @version      1.2.39
 // @updateURL    https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-postmaster.user.js
 // @downloadURL  https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-postmaster.user.js
 // @description  Minimal read-only Outlook Web collector for Rebel Command with whole-mailbox indexing and automatic capture of messages the user opens.
@@ -22,7 +22,7 @@
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_POSTMASTER)return;
-const VERSION='rebel-postmaster-1.2.38';
+const VERSION='rebel-postmaster-1.2.39';
 const DEFAULT_ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const MANAGED_UPDATE_URL='https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-postmaster.user.js';
 function openManagedUpdate(){
@@ -76,12 +76,15 @@ function normalizeEndpoint(value){const raw=clean(value)||DEFAULT_ENDPOINT;let u
 function cfg(){const x=GM_getValue(CFG_KEY,{endpoint:DEFAULT_ENDPOINT,deviceId:'',token:''})||{};let endpoint=DEFAULT_ENDPOINT;try{endpoint=normalizeEndpoint(x.endpoint)}catch(_){}return{endpoint,deviceId:clean(x.deviceId),token:clean(x.token)}}
 function saveCfg(x){GM_setValue(CFG_KEY,x)}
 function paired(){const c=cfg();return!!(c.deviceId&&c.token)}
-function apiOnce(method,payload=null){
+function apiOnce(method,payload=null,receiptId=''){
     const c=cfg();
     return new Promise((resolve,reject)=>{
         if(!c.deviceId||!c.token)return reject(new Error('Pairing not configured.'));
+        const endpoint=c.endpoint||DEFAULT_ENDPOINT;
+        const url=receiptId?new URL(endpoint):null;
+        if(url){url.searchParams.set('action','postmaster-capture-receipt');url.searchParams.set('captureId',receiptId);}
         GM_xmlhttpRequest({
-            method,url:c.endpoint||DEFAULT_ENDPOINT,
+            method,url:url?url.href:endpoint,
             headers:{Authorization:`Bearer ${c.token}`,'X-Rebel-Device-ID':c.deviceId,...(payload?{'Content-Type':'application/json'}:{})},
             data:payload?JSON.stringify(payload):undefined,timeout:30000,
             onload:r=>{
@@ -99,9 +102,9 @@ function apiOnce(method,payload=null){
         });
     });
 }
-async function api(method,payload=null){
+async function api(method,payload=null,receiptId=''){
     for(let attempt=0;attempt<4;attempt++){
-        try{return await apiOnce(method,payload)}
+        try{return await apiOnce(method,payload,receiptId)}
         catch(error){
             if(!error.rateLimited||attempt===3)throw error;
             const delayMs=2000*Math.pow(2,attempt);
@@ -112,6 +115,7 @@ async function api(method,payload=null){
 }
 const request=payload=>api('POST',payload);
 const verify=()=>api('GET');
+const requestCaptureReceipt=id=>api('GET',null,id);
 // Outlook exposes a named native List / Group in its current accessibility tree.
 // Restrict new list support to that exact semantic region, never arbitrary lists.
 function isNativeMessageListRegion(el){
@@ -408,9 +412,9 @@ function serializableFolder(c){return{key:c.key,name:c.name,href:c.href||'',domI
 async function expandFolderGroups(){let total=0;for(let pass=0;pass<8&&total<80;pass++){const buttons=[...document.querySelectorAll('[role="tree"] button[aria-expanded="false"],[role="tree"] [role="button"][aria-expanded="false"]')].filter(el=>visible(el)&&isFolderTreeNode(el)).slice(0,20);if(!buttons.length)break;let opened=0;for(const el of buttons){if(total>=80)break;try{el.click();total++;opened++;await wait(140)}catch(_){}}if(!opened)break;await wait(420)}if(total)await wait(650);const remaining=[...document.querySelectorAll('[role="tree"] button[aria-expanded="false"],[role="tree"] [role="button"][aria-expanded="false"]')].filter(el=>visible(el)&&isFolderTreeNode(el)).length;return{total,remaining,truncated:remaining>0}}
 async function discoverMailboxFolders(){const expansion=await expandFolderGroups();if(expansion.truncated)throw new Error(`Mailbox folder discovery stopped at its safe expansion ceiling with ${expansion.remaining} collapsed folder groups still visible. Mailbox completeness cannot be claimed.`);const found=folderCandidates(true).map(serializableFolder),selected=selectedFolderCandidate();if(selected&&!found.some(x=>x.key===selected.key))found.unshift(serializableFolder(selected));const byKey=new Map();for(const f of found){if(!byKey.has(f.key))byKey.set(f.key,f)}const all=[...byKey.values()];if(all.length>MAX_MAILBOX_FOLDERS)throw new Error(`Mailbox exposes ${all.length} discoverable folders, above the safe ceiling of ${MAX_MAILBOX_FOLDERS}. Mailbox completeness cannot be claimed.`);const order=['inbox','sent items','archive','drafts','deleted items','junk email'];return all.sort((a,b)=>{const ai=order.indexOf(a.name.toLowerCase()),bi=order.indexOf(b.name.toLowerCase());return(ai<0?999:ai)-(bi<0?999:bi)||a.name.localeCompare(b.name)})}
 function newMailbox(folders){return{version:1,mailboxId:mailboxId(),mailboxHint:mailboxHint(),status:'pending',folders,startedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),lastError:''}}
-function targetForCurrentPage(ms){const current=selectedFolderCandidate(),name=folderName().toLowerCase();return(ms?.folders||[]).find(f=>(current&&f.key===current.key)||clean(f.name).toLowerCase()===name)||null}
-function targetMatchesPage(target){if(!target)return false;const current=selectedFolderCandidate();if(current&&current.key===target.key)return true;if(target.href){try{const a=new URL(target.href,location.href),b=new URL(location.href);if(a.pathname===b.pathname&&a.search===b.search)return true}catch(_){}}if(String(target.key||'').startsWith('name:'))return clean(folderName()).toLowerCase()===clean(target.name).toLowerCase();return false}
-function crawlMatchesTarget(crawl,target){if(!crawl||!target||crawl.mailboxId!==mailboxId())return false;if(crawl.folderKey&&target.key)return crawl.folderKey===target.key;return clean(crawl.folderName).toLowerCase()===clean(target.name).toLowerCase()}
+function targetForCurrentPage(ms){const current=selectedFolderCandidate();if(!current?.key||!mailboxMatches(ms))return null;const exact=(ms.folders||[]).filter(f=>f.key===current.key);if(exact.length===1)return exact[0];if(exact.length)return null;const aliases=(ms.folders||[]).filter(f=>String(f.key||'').startsWith('name:')&&clean(f.name).toLowerCase()===clean(current.name).toLowerCase());return aliases.length===1&&targetMatchesPage(aliases[0])?aliases[0]:null}
+function targetMatchesPage(target){if(!target?.key)return false;const current=selectedFolderCandidate();if(!current?.key)return false;if(current.key===target.key)return true;if(!String(target.key).startsWith('name:')||clean(current.name).toLowerCase()!==clean(target.name).toLowerCase())return false;try{const matches=folderCandidates(true).filter(c=>clean(c.name).toLowerCase()===clean(target.name).toLowerCase());return matches.length===1&&matches[0].key===current.key}catch(_){return false}}
+function crawlMatchesTarget(crawl,target){return!!crawl&&!!target&&!!crawl.folderKey&&!!target.key&&!!mailboxId()&&crawl.mailboxId===mailboxId()&&crawl.folderKey===target.key}
 function scopedPartialCheckpoint(crawl,target){if(!crawl||!target||!['running','paused','error'].includes(crawl.status)||crawl.mailboxId!==mailboxId()||!crawl.folderKey||crawl.folderKey!==target.key||!Array.isArray(crawl.seen)||crawl.seen.length>MAX_FOLDER_MESSAGES)return null;return {...crawl,seen:[...crawl.seen],status:'paused',lastError:'',steps:0,lastTop:0};}
 function mailboxHasUnverifiedEmpty(ms){return(ms?.folders||[]).some(f=>f.status==='complete'&&Number(f.indexedCount||0)===0&&f.emptyWitness!==true&&f.nonMailWitness!=='outlook_notes_view')}
 function mailboxNeedsRetry(ms){
@@ -419,7 +423,7 @@ function mailboxNeedsRetry(ms){
         (ms.folders||[]).some(f=>f.status==='error'));
 }
 function reconcileCompletedCrawl(ms,prior){
-    if(!ms||!prior||prior.status!=='complete')return false;
+    if(!ms||!prior||prior.status!=='complete'||prior.pendingCompletionReceipt)return false;
     const count=Number(prior.seen?.length||0);
     if(count<=0&&prior.emptyWitness!==true&&prior.nonMailWitness!=='outlook_notes_view')return false;
     const folder=(ms.folders||[]).find(f=>crawlMatchesTarget(prior,f));
@@ -435,13 +439,13 @@ function mailboxSummary(ms){const folders=ms?.folders||[],complete=folders.filte
 function mailboxManifestFolderIds(ms){return(ms?.folders||[]).map(f=>`${ms.mailboxId}:${clean(f.key)}`).filter(Boolean).sort()}
 function mailboxManifestFingerprint(ms){return hash(mailboxManifestFolderIds(ms).join('|'))}
 function mailboxManifestPayload(ms){const summary=mailboxSummary(ms),status=ms?.status==='complete'?'complete':ms?.status==='paused'?'paused':(ms?.status==='error'||ms?.status==='complete_with_errors')?'error':ms?.status==='running'?'running':'pending';return{version:VERSION,workEmailIngestionState:{provider:MANIFEST_PROVIDER,mailboxId:ms.mailboxId,folderId:`${ms.mailboxId}:__mailbox_manifest__`,folderName:'__MAILBOX_MANIFEST__',syncStatus:status,lastPageCursor:`v1|expected=${summary.folders}|complete=${summary.complete}|errors=${summary.errors}|excluded=${Number(summary.excluded||0)}`,deltaCursor:`v1|hash=${mailboxManifestFingerprint(ms)}`,indexedCount:summary.indexed,lastSuccessAt:ms.lastSuccessAt||undefined,lastError:status==='complete'?'':(ms.lastError||(summary.errors?`${summary.errors} folder errors`:'')),updatedAt:new Date().toISOString()}}}
-async function reportMailboxManifest(ms){if(!ms?.mailboxId||!Array.isArray(ms?.folders)||!ms.folders.length)return false;const res=await request(mailboxManifestPayload(ms));if(!res?.workEmailIngestionState?.accepted)throw new Error(res?.workEmailIngestionState?.error||res?.workEmailIngestionState?.reason||'Rebel Command did not accept the mailbox manifest.');return true}
+async function reportMailboxManifest(ms){if(!ms?.mailboxId||!Array.isArray(ms?.folders)||!ms.folders.length||!mailboxMatches(ms))return false;const payload=mailboxManifestPayload(ms),p=payload.workEmailIngestionState,res=await request(payload),ack=res?.workEmailIngestionState;if(ack?.accepted!==true||ack.staleIgnored===true||ack.mailboxId!==p.mailboxId||ack.folderId!==p.folderId||ack.syncStatus!==p.syncStatus||(p.syncStatus==='complete'&&ack.indexedCount!==p.indexedCount))throw new Error(ack?.error||ack?.reason||'Rebel Command did not acknowledge the exact mailbox manifest.');return true}
 // Report current terminal folder outcomes promptly, not only at the end
 // of a long mailbox pass. A navigation error is evidence of a failed
 // lookup, never a native message read or completed folder.
 async function reportMailboxProgress(ms,target=null){
     if(!mailboxMatches(ms))return false;
-    if(target&&target.status==='error'&&ms.folders?.includes(target)&&target.key&&target.name){
+    if(target&&target.status==='error'&&ms.folders?.includes(target)&&target.key&&target.name&&!target.crawlCheckpoint?.pendingCompletionReceipt&&!target.crawlCheckpoint?.completionReceiptSuperseded){
         try{
             const result=await request({version:VERSION,workEmailIngestionState:{
                 provider:'outlook_web_rendered_ui',mailboxId:ms.mailboxId,
@@ -481,7 +485,19 @@ async function navigateToFolder(target){
     throw Error('Outlook did not confirm selected folder '+target.name+' after native folder-tree activation (started from '+before+').');
 }
 function statePayload(s){const nativeWitness=Number.isSafeInteger(s.nativeItemCount)&&s.nativeItemCount>=0&&s.nativeItemCountAt?{nativeItemCount:s.nativeItemCount,nativeItemCountAt:s.nativeItemCountAt}:{};return{version:VERSION,workEmailIngestionState:{...nativeWitness,provider:'outlook_web_rendered_ui',mailboxId:s.mailboxId,folderId:s.folderId,folderName:s.folderName,syncStatus:s.status,lastPageCursor:s.nonMailWitness==='outlook_notes_view'?'non_mail:outlook_notes_view':String(s.lastTop??''),deltaCursor:s.nonMailWitness==='outlook_notes_view'?'non_mail_excluded':s.lastKey||'',indexedCount:Number(s.seen?.length||0),lastSuccessAt:s.lastSuccessAt||undefined,lastError:s.lastError||'',updatedAt:new Date().toISOString()}}}
-async function reportCrawl(s){try{await request(statePayload(s))}catch(_){/* Local checkpoint remains authoritative until bridge state ingestion is enabled. */}}
+async function reportCrawl(s){try{const result=await request(statePayload(s));return result?.workEmailIngestionState?.accepted===true&&result.workEmailIngestionState.staleIgnored!==true}catch(_){return false}}
+// A terminal read receipt is separate from a native read. Persist the exact
+// completion payload before sending it; retry that payload without scrolling.
+async function finishFolderReceipt(s){
+    if(!crawlMatchesPage(s))throw Error('Folder identity changed before completion receipt.');
+    const payload=s.pendingCompletionReceipt||statePayload(s),p=payload?.workEmailIngestionState;
+    if(!p||p.syncStatus!=='complete'||p.mailboxId!==s.mailboxId||p.folderId!==s.folderId||p.indexedCount!==s.seen.length||p.lastSuccessAt!==s.lastSuccessAt)throw Error('Saved completion receipt does not match folder checkpoint.');
+    s.pendingCompletionReceipt=payload;s.status='error';s.lastError='Folder completion receipt pending.';saveCrawl(s);
+    const res=await request(payload),ack=res?.workEmailIngestionState;
+    if(ack?.staleIgnored===true){delete s.pendingCompletionReceipt;s.completionReceiptSuperseded=true;saveCrawl(s);throw Error('A newer cloud folder state exists; verify native folder before another completion.');}
+    if(ack?.accepted!==true||ack.mailboxId!==p.mailboxId||ack.folderId!==p.folderId||ack.syncStatus!=='complete'||ack.indexedCount!==p.indexedCount)throw Error('Folder completion receipt not acknowledged; saved native progress retained.');
+    delete s.pendingCompletionReceipt;delete s.completionReceiptSuperseded;s.status='complete';s.lastError='';saveCrawl(s);return true;
+}
 let crawlAbort=false;
 // A native folder tree count is a coverage witness, not a fabricated count.
 function explicitFolderItemCount(el){
@@ -524,6 +540,8 @@ function assertFolderCoverage(s){
     const count=noteFolderCoverage(s);
     if(count!==null&&s.seen.length<count)
         throw new Error(`Outlook shows ${count} folder items but only ${s.seen.length} distinct message IDs were indexed. Partial coverage retained; folder not marked complete.`);
+    if(count!==null&&s.seen.length>count)
+        throw new Error(`Saved checkpoint contains ${s.seen.length} IDs but Outlook now shows ${count} folder items. Current membership changed; archived messages retained, folder not marked complete.`);
 }
 function requeueShortCompletedFolders(ms){
     if(!mailboxMatches(ms))return 0;
@@ -531,32 +549,102 @@ function requeueShortCompletedFolders(ms){
     let changed=0;
     for(const f of ms.folders||[]){
         const n=counts.get(f.key);
-        if(!Number.isSafeInteger(n)||f.status!=='complete'||Number(f.indexedCount||0)>=n)continue;
+        if(!Number.isSafeInteger(n)||f.status!=='complete'||Number(f.indexedCount||0)===n)continue;
         f.status='error';f.nativeItemCount=n;f.lastError=`Source exposes ${n} items; previously indexed ${Number(f.indexedCount||0)}.`;
         f.navAttempts=0;f.crawlAttempts=0;changed++;
     }
     if(changed){ms.status='complete_with_errors';saveMailbox(ms)}
     return changed;
 }
+function recordCurrentViewport(pass,rows,s){
+    const acknowledged=new Set(s.seen);
+    for(const row of rows){
+        if(!row._strongId||!row.messageKey||!acknowledged.has(row.messageKey))
+            throw Error('Current viewport contains an unacknowledged message ID.');
+        pass.add(row.messageKey);
+    }
+}
+function reconcileCurrentPass(s,pass,countAtStart,countAtEnd){
+    if(countAtStart!==null&&countAtEnd!==null&&countAtStart!==countAtEnd)
+        throw Error('Native folder total changed during traversal; current membership unresolved.');
+    if(countAtStart===null||countAtEnd===null){
+        if(pass.size!==s.seen.length||s.seen.some(key=>!pass.has(key)))
+            throw Error('Native total unavailable and saved membership differs; archive retained.');
+    }else if(pass.size!==countAtEnd){
+        throw Error('Current traversal observed '+pass.size+' distinct IDs versus '+countAtEnd+' native items; archive retained.');
+    }
+    const acknowledged=new Set(s.seen);
+    if([...pass].some(key=>!acknowledged.has(key)))throw Error('Current traversal includes unacknowledged IDs.');
+    s.seen=[...pass];s.lastKey=s.seen.at(-1)||'';
+}
 function newCrawl(){return{version:2,mailboxId:mailboxId(),folderId:folderId(),folderKey:currentFolderKey(),folderName:folderName(),mailboxHint:mailboxHint(),status:'pending',seen:[],steps:0,lastTop:0,lastKey:'',lastSuccessAt:'',lastError:'',startedAt:new Date().toISOString(),updatedAt:new Date().toISOString()}}
-function crawlMatchesPage(s){if(!s||s.mailboxId!==mailboxId())return false;const key=currentFolderKey();if(s.folderKey&&key)return s.folderKey===key;return s.folderId===folderId()}
+function crawlMatchesPage(s){const key=currentFolderKey();return!!s&&!!mailboxId()&&s.mailboxId===mailboxId()&&!!s.folderKey&&!!key&&s.folderKey===key}
 async function paceIndexBatch(count){const key='mvciPostmasterIndexNextAtV1';const now=Date.now();const pending=Math.max(0,Math.min(65000,Number(GM_getValue(key,0)||0)-now));if(pending>0)await wait(pending);GM_setValue(key,Date.now()+3000+1200*Math.min(50,Math.max(1,count)));}
-async function uploadNewRows(rows,s){const acknowledged=new Set(s.seen);const fresh=[...new Map(rows.filter(m=>m._strongId&&m.messageKey&&!acknowledged.has(m.messageKey)).map(m=>[m.messageKey,m])).values()];if(!fresh.length)return 0;let total=0;for(let i=0;i<fresh.length;i+=50){const batch=fresh.slice(i,i+50);const msgs=batch.map(({_strongId,...m})=>m);await paceIndexBatch(msgs.length);if(!crawlMatchesPage(s))throw new Error('Mailbox or folder changed during index pacing; no batch submitted.');if(crawlAbort)throw new Error('Folder sync paused before next batch.');const res=await request(makeCapture(msgs,'good',`Whole-folder index batch for ${s.folderName}; stable Outlook message IDs only. Read-only virtual-list crawl; no messages opened or mailbox state changed.`,s.folderName));if(!res?.workEmail?.accepted)throw new Error(res?.workEmail?.error||res?.workEmail?.reason||'Rebel Command did not accept the folder-index batch.');if(res.workEmail.messages!==msgs.length)throw new Error('Folder-index receipt did not acknowledge every unique native message; checkpoint unchanged.');for(const m of batch)if(!s.seen.includes(m.messageKey))s.seen.push(m.messageKey);s.lastKey=msgs[msgs.length-1]?.messageKey||s.lastKey;s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;if(s.seen.length>MAX_FOLDER_MESSAGES)throw new Error(`Folder crawl safety ceiling of ${MAX_FOLDER_MESSAGES} unique messages reached.`);saveCrawl(s);await reportCrawl(s);total+=msgs.length;}return total}
-async function runFolderSync({fresh=false,managed=false}={}){if(!paired())throw new Error('Pairing not configured.');if(state.busy&&!managed)throw new Error('Postmaster is already busy.');if(!managed)state.busy=true;crawlAbort=false;render();let s=crawlState();try{if(fresh||!crawlMatchesPage(s)||s?.status==='complete'){s=newCrawl();clearCrawl();saveCrawl(s)}resetFailedCrawlCursor(s);s.status='running';s.lastError='';s.updatedAt=new Date().toISOString();noteFolderCoverage(s);saveCrawl(s);await reportCrawl(s);if(!s.seen.length&&await stableNonMailNotesView()&&crawlMatchesPage(s)){s.nonMailWitness='outlook_notes_view';s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;saveCrawl(s);await reportCrawl(s);state.msg='Native Outlook Notes is not a mail folder; excluded from email indexing. Notes were not read or counted.';state.kind='info';return}let initial=await stableSnapshot(2600);if(!initial.messages.length&&await recoverEmptyResumeViewport(s))initial=await stableSnapshot(2600);if(!initial.messages.length){const stableEmpty=await stableEmptyFolder();if(stableEmpty&&crawlMatchesPage(s)){assertFolderCoverage(s);s.emptyWitness=true;s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;saveCrawl(s);await reportCrawl(s);state.msg=`Folder index complete: 0 messages in ${s.folderName}.`;state.kind='success';return}throw sourceUnavailableError('No credible message rows were found after a stable wait; folder was not marked complete.')}if(initial.settled!==true||initial.assessment.validRows<1)throw sourceUnavailableError('Outlook displayed rows, but none had both a stable message ID and credible sender/subject structure. Folder was not marked complete.');await uploadNewRows(initial.messages.filter(credibleMessageRow),s);let scroller=listScroller();if(!scroller){const confirm=await stableSnapshot(2600),strong=confirm.messages.filter(credibleMessageRow);if(confirm.settled!==true)throw Error('Native non-scrolling list did not settle; partial coverage retained.');await uploadNewRows(strong,s);const firstKeys=initial.messages.filter(credibleMessageRow).map(m=>m.messageKey).sort().join('|'),secondKeys=strong.map(m=>m.messageKey).sort().join('|');if(confirm.settled===true&&!mailBusy()&&firstKeys&&firstKeys===secondKeys){assertFolderCoverage(s);s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;saveCrawl(s);await reportCrawl(s);state.msg=`Folder index complete: ${s.seen.length} unique messages indexed from non-scrolling folder ${s.folderName}.`;state.kind='success';return}throw new Error('Outlook message rows were visible but no stable scroll container or stable non-scrolling list could be verified.')}if(fresh||s.steps===0||!Number.isFinite(Number(s.lastTop))){scroller.scrollTop=0;await wait(900)}else{scroller.scrollTop=Math.max(0,Number(s.lastTop)||0);await wait(700)}let noNew=0,noMove=0,lastTop=-1,bottomRetries=0;while(!crawlAbort&&s.steps<MAX_CRAWL_STEPS){if(!crawlMatchesPage(s))throw new Error('Mailbox or folder changed during sync. Return to the original folder and resume.');const activeScroller=listScroller();if(activeScroller&&activeScroller!==scroller){scroller=activeScroller;scroller.scrollTop=Math.min(Math.max(0,scroller.scrollHeight-scroller.clientHeight),Math.max(0,Number(s.lastTop)||0));await wait(650);noMove=0;}if(!scroller.isConnected)throw new Error('Outlook replaced the scrolling list before its new source could be confirmed. Partial coverage retained.');const strong=await stableCrawlViewport(s,scroller);const added=await uploadNewRows(strong,s);noNew=added?0:noNew+1;s.steps++;const before=scroller.scrollTop,max=Math.max(0,scroller.scrollHeight-scroller.clientHeight),nearBottom=before>=max-6;const step=Math.max(40,Math.floor(scroller.clientHeight*0.65));scroller.scrollTop=Math.min(max,before+step);await wait(650);const after=scroller.scrollTop;noMove=Math.abs(after-before)<3?noMove+1:0;s.lastTop=after;s.updatedAt=new Date().toISOString();saveCrawl(s);if(crawlAbort)break;if((nearBottom&&noNew>=3)||(noMove>=3&&noNew>=2)){
+// Persist only the existing native identity keys and receipt metadata, not
+// subject, preview, body or original URL. An ambiguous POST is never resent.
+function acknowledgeIndexBatch(s,p){
+    const seen=new Set(s.seen);for(const key of p.keys)seen.add(key);
+    if(seen.size>MAX_FOLDER_MESSAGES)throw Error('Folder crawl safety ceiling reached.');
+    s.seen=[...seen];s.lastKey=p.keys.at(-1)||s.lastKey;
+    s.lastSuccessAt=p.capturedAt;s.updatedAt=new Date().toISOString();
+    delete s.pendingIndexReceipt;saveCrawl(s);
+}
+async function recoverIndexReceipt(s){
+    const p=s.pendingIndexReceipt;if(!p)return 0;
+    if(!crawlMatchesPage(s)||p.mailboxId!==s.mailboxId||p.folderId!==s.folderId||
+       !Array.isArray(p.keys)||!p.keys.length||p.keys.length>50||new Set(p.keys).size!==p.keys.length||
+       p.keys.some(k=>typeof k!=='string'||!k)||!p.captureId||!p.capturedAt||!p.sourceVersion)
+        throw Error('Pending index receipt has invalid folder identity; saved progress retained.');
+    if(crawlAbort)throw Error('Folder sync paused before receipt recovery.');
+    const receipt=await requestCaptureReceipt(p.captureId);
+    if(crawlAbort||!crawlMatchesPage(s))throw Error('Folder or pause state changed during receipt recovery.');
+    if(receipt?.ok!==true||typeof receipt.found!=='boolean')throw Error('Pending index receipt check unavailable; saved progress retained.');
+    if(!receipt.found){
+        // An authoritative missing receipt permits a new native observation
+        // on this later traversal, never replay of the uncertain POST.
+        delete s.pendingIndexReceipt;saveCrawl(s);return 0;
+    }
+    if(receipt.captureId!==p.captureId||receipt.capturedAt!==p.capturedAt||receipt.mailboxId!==p.mailboxId||
+       receipt.folderId!==p.folderId||receipt.sourceVersion!==p.sourceVersion||receipt.messages!==p.keys.length)
+        throw Error('Pending index receipt does not match the exact capture; checkpoint unchanged.');
+    acknowledgeIndexBatch(s,p);await reportCrawl(s);return p.keys.length;
+}
+async function uploadNewRows(rows,s){
+    if(s.pendingIndexReceipt)await recoverIndexReceipt(s);
+    const acknowledged=new Set(s.seen);
+    const fresh=[...new Map(rows.filter(m=>m._strongId&&m.messageKey&&!acknowledged.has(m.messageKey)).map(m=>[m.messageKey,m])).values()];
+    if(!fresh.length)return 0;let total=0;
+    for(let i=0;i<fresh.length;i+=50){
+        const batch=fresh.slice(i,i+50),msgs=batch.map(({_strongId,...m})=>m);
+        await paceIndexBatch(msgs.length);
+        if(!crawlMatchesPage(s))throw Error('Mailbox or folder changed during index pacing; no batch submitted.');
+        if(crawlAbort)throw Error('Folder sync paused before next batch.');
+        if(new Set([...s.seen,...msgs.map(m=>m.messageKey)]).size>MAX_FOLDER_MESSAGES)throw Error('Folder crawl safety ceiling reached.');
+        const payload=makeCapture(msgs,'good','Whole-folder index batch; stable Outlook message IDs only. Read-only virtual-list crawl; no messages opened or mailbox state changed.',s.folderName),c=payload.workEmailCapture;
+        if(c.mailboxId!==s.mailboxId||c.folderId!==s.folderId)throw Error('Index capture scope changed before submission.');
+        const p={captureId:c.captureId,capturedAt:c.capturedAt,sourceVersion:c.sourceVersion,mailboxId:c.mailboxId,folderId:c.folderId,keys:msgs.map(m=>m.messageKey)};
+        s.pendingIndexReceipt=p;saveCrawl(s);
+        const res=await request(payload);
+        if(!res?.workEmail?.accepted)throw Error(res?.workEmail?.error||res?.workEmail?.reason||'Rebel Command did not accept the folder-index batch.');
+        if(res.workEmail.captureId!==p.captureId||res.workEmail.messages!==msgs.length||res.workEmail.duplicate===true)throw Error('Folder-index receipt did not acknowledge every unique native message; checkpoint unchanged.');
+        acknowledgeIndexBatch(s,p);await reportCrawl(s);total+=msgs.length;
+    }return total;
+}
+async function runFolderSync({fresh=false,managed=false}={}){if(!paired())throw new Error('Pairing not configured.');if(state.busy&&!managed)throw new Error('Postmaster is already busy.');if(!managed)state.busy=true;crawlAbort=false;render();let s=crawlState();try{if(!crawlMatchesPage(s)||(fresh&&!s?.pendingIndexReceipt&&!s?.pendingCompletionReceipt)||(s?.status==='complete'&&!s.pendingCompletionReceipt&&!s.pendingIndexReceipt)){s=newCrawl();clearCrawl();saveCrawl(s)}if(s.pendingCompletionReceipt){await finishFolderReceipt(s);state.msg='Folder completion receipt delivered; no native re-scan required.';state.kind='success';return}if(s.pendingIndexReceipt)await recoverIndexReceipt(s);delete s.completionReceiptSuperseded;resetFailedCrawlCursor(s);s.status='running';s.lastError='';s.updatedAt=new Date().toISOString();noteFolderCoverage(s);saveCrawl(s);await reportCrawl(s);if(!s.seen.length&&await stableNonMailNotesView()&&crawlMatchesPage(s)){s.nonMailWitness='outlook_notes_view';s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;await finishFolderReceipt(s);state.msg='Native Outlook Notes is not a mail folder; excluded from email indexing. Notes were not read or counted.';state.kind='info';return}let initial=await stableSnapshot(2600);if(!initial.messages.length&&await recoverEmptyResumeViewport(s))initial=await stableSnapshot(2600);if(!initial.messages.length){const stableEmpty=await stableEmptyFolder();if(stableEmpty&&crawlMatchesPage(s)){const count=noteFolderCoverage(s);if(count!==null&&count!==0)throw Error('Explicit empty view conflicts with native item total; existing archive retained.');s.seen=[];s.lastKey='';s.emptyWitness=true;s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;await finishFolderReceipt(s);state.msg=`Folder index complete: 0 messages in ${s.folderName}.`;state.kind='success';return}throw sourceUnavailableError('No credible message rows were found after a stable wait; folder was not marked complete.')}if(initial.settled!==true||initial.assessment.validRows<1)throw sourceUnavailableError('Outlook displayed rows, but none had both a stable message ID and credible sender/subject structure. Folder was not marked complete.');await uploadNewRows(initial.messages.filter(credibleMessageRow),s);let scroller=listScroller();if(!scroller){const confirm=await stableSnapshot(2600),strong=confirm.messages.filter(credibleMessageRow);if(confirm.settled!==true)throw Error('Native non-scrolling list did not settle; partial coverage retained.');await uploadNewRows(strong,s);const firstKeys=initial.messages.filter(credibleMessageRow).map(m=>m.messageKey).sort().join('|'),secondKeys=strong.map(m=>m.messageKey).sort().join('|');if(confirm.settled===true&&!mailBusy()&&firstKeys&&firstKeys===secondKeys){const currentKeys=[...new Set(strong.map(m=>m.messageKey))];if(currentKeys.some(key=>!s.seen.includes(key)))throw Error('Current folder rows not acknowledged.');const count=noteFolderCoverage(s);if(count!==null&&count!==currentKeys.length)throw Error('Stable non-scrolling list does not reconcile native item total; archived progress retained.');s.seen=currentKeys;s.lastKey=currentKeys.at(-1)||'';assertFolderCoverage(s);s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;await finishFolderReceipt(s);state.msg=`Folder index complete: ${s.seen.length} unique messages indexed from non-scrolling folder ${s.folderName}.`;state.kind='success';return}throw new Error('Outlook message rows were visible but no stable scroll container or stable non-scrolling list could be verified.')}const pass=new Set(),countAtStart=currentFolderItemCount();scroller.scrollTop=0;s.steps=0;s.lastTop=0;await wait(900);if(Math.abs(scroller.scrollTop)>3)throw Error('Could not verify start of native list; saved archive retained.');let noNew=0,noMove=0,lastTop=-1,bottomRetries=0;while(!crawlAbort&&s.steps<MAX_CRAWL_STEPS){if(!crawlMatchesPage(s))throw new Error('Mailbox or folder changed during sync. Return to the original folder and resume.');const activeScroller=listScroller();if(activeScroller&&activeScroller!==scroller){scroller=activeScroller;scroller.scrollTop=Math.min(Math.max(0,scroller.scrollHeight-scroller.clientHeight),Math.max(0,Number(s.lastTop)||0));await wait(650);noMove=0;}if(!scroller.isConnected)throw new Error('Outlook replaced the scrolling list before its new source could be confirmed. Partial coverage retained.');const strong=await stableCrawlViewport(s,scroller);const beforePass=pass.size;await uploadNewRows(strong,s);recordCurrentViewport(pass,strong,s);noNew=pass.size>beforePass?0:noNew+1;s.steps++;const before=scroller.scrollTop,max=Math.max(0,scroller.scrollHeight-scroller.clientHeight),nearBottom=before>=max-6;const step=Math.max(40,Math.floor(scroller.clientHeight*0.65));scroller.scrollTop=Math.min(max,before+step);await wait(650);const after=scroller.scrollTop;noMove=Math.abs(after-before)<3?noMove+1:0;s.lastTop=after;s.updatedAt=new Date().toISOString();saveCrawl(s);if(crawlAbort)break;if((nearBottom&&noNew>=3)||(noMove>=3&&noNew>=2)){
 const expected=noteFolderCoverage(s);
-if(expected!==null&&s.seen.length<expected&&bottomRetries<3){
+if(expected!==null&&pass.size<expected&&bottomRetries<3){
     bottomRetries++;
     // Give a lazy-loading list another real end-of-list transition.
     scroller.scrollTop=Math.max(0,scroller.scrollTop-step);
     await wait(500);
-    await uploadNewRows(await stableCrawlViewport(s,scroller),s);
+    const retryRows=await stableCrawlViewport(s,scroller);await uploadNewRows(retryRows,s);recordCurrentViewport(pass,retryRows,s);
     scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
     await wait(1800);
     noNew=0;noMove=0;continue;
 }
-if(!nearBottom&&scroller.scrollTop<Math.max(0,scroller.scrollHeight-scroller.clientHeight)-6)
+if(scroller.scrollTop<Math.max(0,scroller.scrollHeight-scroller.clientHeight)-6)
     throw new Error('Outlook list stopped scrolling before its end. Partial coverage retained.');
-assertFolderCoverage(s);s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;saveCrawl(s);await reportCrawl(s);state.msg=`Folder index complete: ${s.seen.length} unique messages indexed from ${s.folderName}.`;state.kind='success';return}s.lastTop=after;lastTop=after;state.msg=`Indexing ${s.folderName}: ${s.seen.length} unique messages · step ${s.steps}.`;state.kind='info';render()}if(crawlAbort){s.status='paused';s.updatedAt=new Date().toISOString();saveCrawl(s);await reportCrawl(s);state.msg=`Folder sync paused at ${s.seen.length} unique messages.`;state.kind='info'}else throw new Error(`Folder crawl safety ceiling of ${MAX_CRAWL_STEPS} scroll steps reached.`)}catch(e){if(s){s.status=crawlAbort?'paused':'error';s.lastError=crawlAbort?'':clean(e?.message||e);s.updatedAt=new Date().toISOString();saveCrawl(s);await reportCrawl(s)}state.msg=crawlAbort?'Folder sync paused safely.':`Folder sync stopped: ${clean(e?.message||e)}`;state.kind=crawlAbort?'info':'error'}finally{if(!managed){state.busy=false;render()}}}
+reconcileCurrentPass(s,pass,countAtStart,currentFolderItemCount());assertFolderCoverage(s);s.status='complete';s.lastSuccessAt=new Date().toISOString();s.updatedAt=s.lastSuccessAt;await finishFolderReceipt(s);state.msg=`Folder index complete: ${s.seen.length} unique messages indexed from ${s.folderName}.`;state.kind='success';return}s.lastTop=after;lastTop=after;state.msg=`Indexing ${s.folderName}: ${s.seen.length} unique messages · step ${s.steps}.`;state.kind='info';render()}if(crawlAbort){s.status='paused';s.updatedAt=new Date().toISOString();saveCrawl(s);await reportCrawl(s);state.msg=`Folder sync paused at ${s.seen.length} unique messages.`;state.kind='info'}else throw new Error(`Folder crawl safety ceiling of ${MAX_CRAWL_STEPS} scroll steps reached.`)}catch(e){if(s){s.status=crawlAbort?'paused':'error';s.lastError=crawlAbort?'':clean(e?.message||e);s.updatedAt=new Date().toISOString();saveCrawl(s);if(!s.pendingCompletionReceipt&&!s.completionReceiptSuperseded)await reportCrawl(s)}state.msg=crawlAbort?'Folder sync paused safely.':`Folder sync stopped: ${clean(e?.message||e)}`;state.kind=crawlAbort?'info':'error'}finally{if(!managed){state.busy=false;render()}}}
 // Retry only twice without genuine new progress. Preserve partial checkpoints
 // and continue other folders; a manual retry is still available.
 function hiddenNativeSourceError(error){
@@ -590,9 +678,9 @@ function yieldDeferredNativeView(ms,target){
 }
 function canRetryFolder(f){return f?.status==='error'&&Number(f.navAttempts||0)<MAX_FOLDER_NAV_ATTEMPTS&&Number(f.crawlAttempts||0)<MAX_FOLDER_NO_PROGRESS_ATTEMPTS;}
 function noteNewFolderProgress(target,after){if(!after||!Array.isArray(after.seen))return false;const count=new Set(after.seen.filter(Boolean)).size;if(count<=Number(target.indexedCount||0))return false;target.crawlAttempts=0;return true;}
-function pauseFolderSync(){crawlAbort=true;const s=crawlState();if(s&&s.status==='running'){s.status='paused';s.updatedAt=new Date().toISOString();saveCrawl(s);reportCrawl(s)}state.msg='Pause requested. Postmaster will stop after the current safe batch.';state.kind='info';render()}
+function pauseFolderSync(){crawlAbort=true;const s=crawlState();if(s&&(s.status==='running'||s.pendingCompletionReceipt)){s.status='paused';s.updatedAt=new Date().toISOString();saveCrawl(s);if(!s.pendingCompletionReceipt)reportCrawl(s)}state.msg='Pause requested. Postmaster will stop after the current safe batch.';state.kind='info';render()}
 let mailboxAbort=false;
-async function runMailboxSync({fresh=false,retryErrors=false}={}){if(!paired())throw new Error('Pairing not configured.');if(!mailboxId())throw new Error('Outlook account identity not confirmed. Finish signing in and reload Outlook.');if(state.busy)throw new Error('Postmaster is already busy.');state.busy=true;mailboxAbort=false;crawlAbort=false;render();let ms=mailboxState();trace('mailbox_start',{fresh:!!fresh,retryErrors:!!retryErrors,priorStatus:ms?.status||'',priorFolderCount:Array.isArray(ms?.folders)?ms.folders.length:0});try{if(fresh||!mailboxMatches(ms)||!Array.isArray(ms?.folders)||!ms.folders.length){const folders=await discoverMailboxFolders();if(!folders.length)throw new Error('No Outlook mail folders could be discovered. Expand the folder tree and try again.');trace('mailbox_discovered',{folderCount:folders.length,folders:folders.map(f=>({key:f.key,name:f.name,hasHref:!!f.href,hasDomId:!!f.domId})).slice(0,120)});ms=newMailbox(folders);reconcileCompletedCrawl(ms,crawlState());clearMailbox();saveMailbox(ms)}reconcileCompletedCrawl(ms,crawlState());requeueShortCompletedFolders(ms);if(retryErrors){for(const f of ms.folders)if(f.status==='error'||(f.status==='complete'&&Number(f.indexedCount||0)===0&&f.emptyWitness!==true&&f.nonMailWitness!=='outlook_notes_view')){f.status='pending';f.navAttempts=0;f.crawlAttempts=0;f.lastError='';f.emptyWitness=false}const prior=crawlState();if(prior?.status==='error'){prior.status='paused';prior.steps=0;prior.lastTop=0;prior.lastError='';prior.updatedAt=new Date().toISOString();saveCrawl(prior)}}ms.status='running';ms.lastError=pendingDeferredTarget(ms)?.lastError||'';ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxManifest(ms);let guard=0;const orchestrationCeiling=MAX_MAILBOX_FOLDERS*4+20;for(;guard<orchestrationCeiling&&!mailboxAbort;guard++){const target=ms.folders.find(f=>['pending','navigating','running'].includes(f.status))||ms.folders.find(canRetryFolder);if(!target){const summary=mailboxSummary(ms);ms.status=summary.errors?'complete_with_errors':'complete';ms.updatedAt=new Date().toISOString();if(ms.status==='complete')ms.lastSuccessAt=ms.updatedAt;saveMailbox(ms);state.msg=`Mailbox index ${summary.errors?'finished with errors':'complete'}: ${summary.indexed} indexed across ${summary.complete}/${summary.folders} folders${summary.errors?` · ${summary.errors} folder errors`:''}.`;state.kind=summary.errors?'error':'success';await reportMailboxManifest(ms);trace('mailbox_complete',{status:ms.status,folders:summary.folders,complete:summary.complete,errors:summary.errors,indexed:summary.indexed});return}if(target.status==='pending'&&hiddenNativeSourceError(target.lastError)){if(mailboxAbort)break;if(yieldDeferredNativeView(ms,target))return;target.lastError='';ms.lastError='';saveMailbox(ms)}if(!targetMatchesPage(target)){if(Number(target.navAttempts||0)>=MAX_FOLDER_NAV_ATTEMPTS){target.status='error';target.lastError=`Folder navigation stopped after ${MAX_FOLDER_NAV_ATTEMPTS} attempts for ${target.name}.`;ms.lastError=target.lastError;ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms,target);continue}target.status='navigating';target.navAttempts=Number(target.navAttempts||0)+1;ms.currentKey=target.key;ms.updatedAt=new Date().toISOString();saveMailbox(ms);state.msg=`Mailbox sync: opening ${target.name} (${mailboxSummary(ms).complete}/${ms.folders.length} folders complete).`;state.kind='info';render();trace('folder_navigate_attempt',{key:target.key,name:target.name,navAttempt:target.navAttempts,currentFolder:folderName()});try{const stayed=await navigateToFolder(target);if(!stayed)return;if(!targetMatchesPage(target))throw new Error(`Folder ${target.name} did not become active.`)}catch(e){target.status='error';target.lastError=clean(e?.message||e);trace('folder_navigate_error',{key:target.key,name:target.name,error:target.lastError,navAttempts:target.navAttempts});ms.lastError=target.lastError;ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms,target);continue}}target.navAttempts=0;target.status='running';target.lastError='';ms.currentKey=target.key;ms.updatedAt=new Date().toISOString();saveMailbox(ms);let prior=crawlState();if(!crawlMatchesTarget(prior,target)){const saved=scopedPartialCheckpoint(target.crawlCheckpoint,target);if(saved&&crawlMatchesPage(saved)){saveCrawl(saved);prior=saved}}if(prior?.status==='complete'&&(Number(prior.seen?.length||0)>0||prior.emptyWitness===true||prior.nonMailWitness==='outlook_notes_view')&&crawlMatchesTarget(prior,target)&&(!Number.isSafeInteger(target.nativeItemCount)||prior.seen.length>=target.nativeItemCount)){target.status='complete';delete target.crawlCheckpoint;target.indexedCount=Number(prior.seen?.length||0);target.emptyWitness=!!prior.emptyWitness;target.nonMailWitness=prior.nonMailWitness||'';target.lastSuccessAt=prior.lastSuccessAt||new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms);continue}const resumeExisting=!!prior&&['running','paused','error'].includes(prior.status)&&crawlMatchesTarget(prior,target)&&crawlMatchesPage(prior);target.crawlAttempts=Number(target.crawlAttempts||0)+1;saveMailbox(ms);await runFolderSync({fresh:!resumeExisting,managed:true});const after=crawlState();trace('folder_crawl_result',{key:target.key,name:target.name,status:after?.status||'missing',indexedCount:Number(after?.seen?.length||0),steps:Number(after?.steps||0),error:clean(after?.lastError||'')});if(after?.status==='complete'&&crawlMatchesTarget(after,target)){target.status='complete';delete target.crawlCheckpoint;target.indexedCount=Number(after.seen?.length||0);target.emptyWitness=!!after.emptyWitness;target.nonMailWitness=after.nonMailWitness||'';target.lastSuccessAt=after.lastSuccessAt||new Date().toISOString()}else{target.status='error';if(after&&crawlMatchesTarget(after,target)){const partial=scopedPartialCheckpoint(after,target);if(partial)target.crawlCheckpoint=partial;noteNewFolderProgress(target,after);target.indexedCount=Math.max(Number(target.indexedCount||0),Number(after.seen?.length||0));if(Number.isSafeInteger(after.nativeItemCount))target.nativeItemCount=after.nativeItemCount;}target.lastError=after?.lastError||'Folder crawl did not complete.';ms.lastError=target.lastError;if(after&&crawlMatchesTarget(after,target)&&!mailboxAbort){if(deferHiddenFolderRetry(target)){ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms);if(mailboxAbort)break;if(yieldDeferredNativeView(ms,target))return;target.lastError='';ms.lastError='';saveMailbox(ms);continue}}}ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms)}if(mailboxAbort){ms.status='paused';ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxManifest(ms);state.msg='Mailbox sync paused safely.';state.kind='info'}else if(guard>=orchestrationCeiling){ms.status='error';ms.lastError=`Mailbox orchestration safety ceiling of ${orchestrationCeiling} folder attempts reached.`;ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxManifest(ms);state.msg=`Mailbox sync stopped: ${ms.lastError}`;state.kind='error'}}catch(e){trace('mailbox_error',{error:clean(e?.message||e),status:ms?.status||'',currentKey:ms?.currentKey||''});if(ms){ms.status='error';ms.lastError=clean(e?.message||e);ms.updatedAt=new Date().toISOString();saveMailbox(ms);try{await reportMailboxManifest(ms)}catch(_){}}state.msg=`Mailbox sync stopped: ${clean(e?.message||e)}`;state.kind='error'}finally{state.busy=false;render()}}
+async function runMailboxSync({fresh=false,retryErrors=false}={}){if(!paired())throw new Error('Pairing not configured.');if(!mailboxId())throw new Error('Outlook account identity not confirmed. Finish signing in and reload Outlook.');if(state.busy)throw new Error('Postmaster is already busy.');state.busy=true;mailboxAbort=false;crawlAbort=false;render();let ms=mailboxState();trace('mailbox_start',{fresh:!!fresh,retryErrors:!!retryErrors,priorStatus:ms?.status||'',priorFolderCount:Array.isArray(ms?.folders)?ms.folders.length:0});try{if(fresh||!mailboxMatches(ms)||!Array.isArray(ms?.folders)||!ms.folders.length){const folders=await discoverMailboxFolders();if(!folders.length)throw new Error('No Outlook mail folders could be discovered. Expand the folder tree and try again.');trace('mailbox_discovered',{folderCount:folders.length,folders:folders.map(f=>({key:f.key,name:f.name,hasHref:!!f.href,hasDomId:!!f.domId})).slice(0,120)});ms=newMailbox(folders);reconcileCompletedCrawl(ms,crawlState());clearMailbox();saveMailbox(ms)}reconcileCompletedCrawl(ms,crawlState());requeueShortCompletedFolders(ms);if(retryErrors){for(const f of ms.folders)if(f.status==='error'||(f.status==='complete'&&Number(f.indexedCount||0)===0&&f.emptyWitness!==true&&f.nonMailWitness!=='outlook_notes_view')){f.status='pending';f.navAttempts=0;f.crawlAttempts=0;f.lastError='';f.emptyWitness=false}const prior=crawlState();if(prior?.status==='error'){prior.status='paused';prior.steps=0;prior.lastTop=0;prior.lastError='';prior.updatedAt=new Date().toISOString();saveCrawl(prior)}}ms.status='running';ms.lastError=pendingDeferredTarget(ms)?.lastError||'';ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxManifest(ms);let guard=0;const orchestrationCeiling=MAX_MAILBOX_FOLDERS*4+20;for(;guard<orchestrationCeiling&&!mailboxAbort;guard++){const target=ms.folders.find(f=>['pending','navigating','running'].includes(f.status))||ms.folders.find(canRetryFolder);if(!target){const summary=mailboxSummary(ms);ms.status=summary.errors?'complete_with_errors':'complete';ms.updatedAt=new Date().toISOString();if(ms.status==='complete')ms.lastSuccessAt=ms.updatedAt;saveMailbox(ms);state.msg=`Mailbox index ${summary.errors?'finished with errors':'complete'}: ${summary.indexed} indexed across ${summary.complete}/${summary.folders} folders${summary.errors?` · ${summary.errors} folder errors`:''}.`;state.kind=summary.errors?'error':'success';await reportMailboxManifest(ms);trace('mailbox_complete',{status:ms.status,folders:summary.folders,complete:summary.complete,errors:summary.errors,indexed:summary.indexed});return}if(target.status==='pending'&&hiddenNativeSourceError(target.lastError)){if(mailboxAbort)break;if(yieldDeferredNativeView(ms,target))return;target.lastError='';ms.lastError='';saveMailbox(ms)}if(!targetMatchesPage(target)){if(Number(target.navAttempts||0)>=MAX_FOLDER_NAV_ATTEMPTS){target.status='error';target.lastError=`Folder navigation stopped after ${MAX_FOLDER_NAV_ATTEMPTS} attempts for ${target.name}.`;ms.lastError=target.lastError;ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms,target);continue}target.status='navigating';target.navAttempts=Number(target.navAttempts||0)+1;ms.currentKey=target.key;ms.updatedAt=new Date().toISOString();saveMailbox(ms);state.msg=`Mailbox sync: opening ${target.name} (${mailboxSummary(ms).complete}/${ms.folders.length} folders complete).`;state.kind='info';render();trace('folder_navigate_attempt',{key:target.key,name:target.name,navAttempt:target.navAttempts,currentFolder:folderName()});try{const stayed=await navigateToFolder(target);if(!stayed)return;if(!targetMatchesPage(target))throw new Error(`Folder ${target.name} did not become active.`)}catch(e){target.status='error';target.lastError=clean(e?.message||e);trace('folder_navigate_error',{key:target.key,name:target.name,error:target.lastError,navAttempts:target.navAttempts});ms.lastError=target.lastError;ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms,target);continue}}target.navAttempts=0;target.status='running';target.lastError='';ms.currentKey=target.key;ms.updatedAt=new Date().toISOString();saveMailbox(ms);let prior=crawlState();if(!crawlMatchesTarget(prior,target)){const saved=scopedPartialCheckpoint(target.crawlCheckpoint,target);if(saved&&crawlMatchesPage(saved)){saveCrawl(saved);prior=saved}}if(prior?.status==='complete'&&!prior.pendingCompletionReceipt&&(Number(prior.seen?.length||0)>0||prior.emptyWitness===true||prior.nonMailWitness==='outlook_notes_view')&&crawlMatchesTarget(prior,target)&&(!Number.isSafeInteger(target.nativeItemCount)||prior.seen.length===target.nativeItemCount)){target.status='complete';delete target.crawlCheckpoint;target.indexedCount=Number(prior.seen?.length||0);target.emptyWitness=!!prior.emptyWitness;target.nonMailWitness=prior.nonMailWitness||'';target.lastSuccessAt=prior.lastSuccessAt||new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms);continue}const resumeExisting=!!prior&&['running','paused','error'].includes(prior.status)&&crawlMatchesTarget(prior,target)&&crawlMatchesPage(prior);target.crawlAttempts=Number(target.crawlAttempts||0)+1;saveMailbox(ms);await runFolderSync({fresh:!resumeExisting,managed:true});const after=crawlState();trace('folder_crawl_result',{key:target.key,name:target.name,status:after?.status||'missing',indexedCount:Number(after?.seen?.length||0),steps:Number(after?.steps||0),error:clean(after?.lastError||'')});if(after?.status==='complete'&&crawlMatchesTarget(after,target)){target.status='complete';delete target.crawlCheckpoint;target.indexedCount=Number(after.seen?.length||0);target.emptyWitness=!!after.emptyWitness;target.nonMailWitness=after.nonMailWitness||'';target.lastSuccessAt=after.lastSuccessAt||new Date().toISOString()}else{target.status='error';if(after&&crawlMatchesTarget(after,target)){const partial=scopedPartialCheckpoint(after,target);if(partial)target.crawlCheckpoint=partial;noteNewFolderProgress(target,after);target.indexedCount=Math.max(Number(target.indexedCount||0),Number(after.seen?.length||0));if(Number.isSafeInteger(after.nativeItemCount))target.nativeItemCount=after.nativeItemCount;}target.lastError=after?.lastError||'Folder crawl did not complete.';ms.lastError=target.lastError;if(after&&crawlMatchesTarget(after,target)&&!mailboxAbort){if(deferHiddenFolderRetry(target)){ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms);if(mailboxAbort)break;if(yieldDeferredNativeView(ms,target))return;target.lastError='';ms.lastError='';saveMailbox(ms);continue}}}ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxProgress(ms)}if(mailboxAbort){ms.status='paused';ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxManifest(ms);state.msg='Mailbox sync paused safely.';state.kind='info'}else if(guard>=orchestrationCeiling){ms.status='error';ms.lastError=`Mailbox orchestration safety ceiling of ${orchestrationCeiling} folder attempts reached.`;ms.updatedAt=new Date().toISOString();saveMailbox(ms);await reportMailboxManifest(ms);state.msg=`Mailbox sync stopped: ${ms.lastError}`;state.kind='error'}}catch(e){trace('mailbox_error',{error:clean(e?.message||e),status:ms?.status||'',currentKey:ms?.currentKey||''});if(ms){ms.status='error';ms.lastError=clean(e?.message||e);ms.updatedAt=new Date().toISOString();saveMailbox(ms);try{await reportMailboxManifest(ms)}catch(_){}}state.msg=`Mailbox sync stopped: ${clean(e?.message||e)}`;state.kind='error'}finally{state.busy=false;render()}}
 function pauseMailboxSync(){mailboxAbort=true;crawlAbort=true;const ms=mailboxState();if(ms&&ms.status==='running'){ms.status='paused';ms.updatedAt=new Date().toISOString();saveMailbox(ms)}state.msg='Mailbox pause requested. Postmaster will stop after the current safe batch.';state.kind='info';render()}
 async function captureList(){state.busy=true;render();try{const snap=await stableSnapshot();state.last=snap;if(!snap.messages.length)throw new Error('No credible visible message rows were found.');const messages=snap.messages.map(({_strongId,...m})=>m),a=snap.assessment,res=await request(makeCapture(messages,a.quality,`Production visible-list capture; ${a.validRows}/${a.total} structurally valid rows, ${a.strongIdRows}/${a.total} strong Outlook DOM IDs. No mailbox mutations performed.`));if(!res?.workEmail?.accepted)throw new Error(res?.workEmail?.error||res?.workEmail?.reason||'Rebel Command did not accept the capture.');state.msg=`Captured ${res.workEmail.messages??messages.length} visible messages as ${a.quality.toUpperCase()} evidence.`;state.kind='success'}catch(e){state.msg=`Capture stopped: ${clean(e?.message||e)}`;state.kind='error'}finally{state.busy=false;render()}}
 async function captureOpen({automatic=false}={}){if(!paired()||state.busy)return false;try{await wait(260);const msg=parseOpenMessage(),seen=openedKeys();if(automatic&&seen.has(msg.messageKey))return true;const res=await request(makeCapture([msg],'good',`${automatic?'Automatic':'Manual'} opened-message capture. Body was read only from the message already displayed in Outlook; Postmaster did not open, send, move, flag, delete, or otherwise mutate the mailbox.`));if(!res?.workEmail?.accepted)throw new Error(res?.workEmail?.error||res?.workEmail?.reason||'Rebel Command did not accept the open message.');seen.add(msg.messageKey);saveOpened(seen);if(!automatic){state.msg=`Captured open message${msg.subject?`: ${msg.subject}`:''} including body text.`;state.kind='success';render()}return true}catch(e){if(!automatic){state.msg=`Open-message capture stopped: ${clean(e?.message||e)}`;state.kind='error';render()}return false}}
@@ -676,11 +764,21 @@ async function collectPassiveVisible(){
     }finally{if(sending)state.busy=false;passiveBusy=false;}
 }
 const PASSIVE_PRESENCE_KEY='mvciPostmasterPresenceAttemptV1',PASSIVE_PRESENCE_INTERVAL_MS=5*60000;
+function idlePresenceAllowed(s){
+    if(passiveAllowed(s))return true;
+    // A yielded crawl is waiting, not holding the collection lock. Permit
+    // contact verification only, from the same saved mailbox and folder.
+    // The existing watcher still acquires the per-mailbox lock first.
+    if(!paired()||state.busy||!passiveScopeSame(s)||mailBusy())return false;
+    const ms=mailboxState(),cs=crawlState(),target=pendingDeferredTarget(ms);
+    return ms?.mailboxId===s.mailbox&&target?.key===s.key&&
+        !(cs?.mailboxId===s.mailbox&&cs.status==='running');
+}
 async function reportIdlePresence(s){
-    if(!passiveAllowed(s)||passiveBusy||openWatchBusy)return false;
+    if(!idlePresenceAllowed(s)||passiveBusy||openWatchBusy)return false;
     const availability=sourceAvailability();
     if(!(availability.nativeRoots>0&&availability.credibleRows>0)&&!hasExplicitEmptyFolderWitness()&&!hasNativeNonMailNotesView())return false;
-    if(!passiveAllowed(s))return false;
+    if(!idlePresenceAllowed(s))return false;
     const now=Date.now(),prior=GM_getValue(PASSIVE_PRESENCE_KEY,{});
     if(prior?.mailbox===s.mailbox&&Number.isFinite(prior.at)&&now>=prior.at&&now-prior.at<PASSIVE_PRESENCE_INTERVAL_MS)return false;
     GM_setValue(PASSIVE_PRESENCE_KEY,{mailbox:s.mailbox,at:now});
@@ -709,6 +807,9 @@ let openWatchBusy=false,openWatchRetryAt=0;
 function startOpenWatcher(){if(openWatchTimer)return;openWatchTimer=setInterval(async()=>{if(state.busy||passiveBusy||openWatchBusy||Date.now()<openWatchRetryAt)return;const sig=readingSignature();if(!sig||sig===openWatchSig)return;openWatchBusy=true;try{if(await captureOpen({automatic:true}))openWatchSig=sig;else openWatchRetryAt=Date.now()+30000;}finally{openWatchBusy=false}},2200)}
 function bootResumeIntent(ms,cs){
     if(ms?.status==='running'&&ms.mailboxId)return {kind:'mailbox',mailbox:ms.mailboxId};
+    // Retry an already-read terminal receipt once on normal startup. Never
+    // restart a paused mailbox or an ordinary failed native crawl.
+    if(cs?.status==='error'&&cs.mailboxId&&cs.folderKey&&cs.pendingCompletionReceipt&&!(ms?.mailboxId===cs.mailboxId&&ms.status==='paused'))return {kind:'receipt',mailbox:cs.mailboxId,folder:cs.folderKey};
     if(cs?.status==='running'&&cs.mailboxId&&cs.folderKey&&!(ms?.mailboxId===cs.mailboxId&&['paused','error','complete_with_errors','complete'].includes(ms.status)))return {kind:'folder',mailbox:cs.mailboxId,folder:cs.folderKey};
     return null;
 }
@@ -716,7 +817,8 @@ let pendingBootResume=null,bootResumeBusy=false;
 function armBootResume(ms,cs){pendingBootResume=bootResumeIntent(ms,cs);}
 function bootResumeScopeReady(intent){
     if(!paired()||mailboxId()!==intent.mailbox||!selectedFolderCandidate()?.key||!navigator.locks?.request)return false;
-    if(intent.kind==='folder'&&!crawlMatchesPage(crawlState()))return false;
+    if(['folder','receipt'].includes(intent.kind)&&!crawlMatchesPage(crawlState()))return false;
+    if(intent.kind==='receipt')return !!crawlState()?.pendingCompletionReceipt;
     const target=intent.kind==='mailbox'?pendingDeferredTarget(mailboxState()):null;
     if(target)return deferredNativeViewReady(mailboxState(),target);
     if(document.visibilityState!=='hidden')return true;
@@ -741,6 +843,7 @@ async function tryBootResume(){
             if(!bootResumeScopeReady(intent))return false;
             pendingBootResume=null;
             if(intent.kind==='mailbox')await runMailboxSync({fresh:false});
+            else if(intent.kind==='receipt')await syncManualFolderWithManifest();
             else await runFolderSync({fresh:false});
             return true;
         });
@@ -869,7 +972,7 @@ function render(){
     state.last=snapshot();const r=ensureUi();r.replaceChildren();const cs=crawlState(),same=crawlMatchesPage(cs),ms=mailboxState(),mb=mailboxSummary(ms),scopeOk=mailboxMatches(ms),needsVerification=mailboxHasUnverifiedEmpty(ms),retryNeeded=mailboxNeedsRetry(ms);
     if(state.open){
         const p=add(r,'div',null,'p'),h=add(p,'div',null,'h'),title=add(h,'div');add(title,'b','REBEL POSTMASTER');
-        const sub=add(title,'div','v1.2.38 · read-only Outlook collector');sub.style.fontSize='10px';sub.style.opacity='.75';
+        const sub=add(title,'div','v1.2.39 · read-only Outlook collector');sub.style.fontSize='10px';sub.style.opacity='.75';
         const close=add(h,'button','','orb header-orb');close.type='button';close.dataset.pmAction='close';close.title='Minimize Rebel Postmaster';close.setAttribute('aria-label','Minimize Rebel Postmaster');close.innerHTML=REBEL_SYMBOL_HTML;
         const b=add(p,'div',null,'b');
         add(b,'div',`Connection: ${paired()?'paired':'needed'} · Folder: ${folderName()}`,'note');
