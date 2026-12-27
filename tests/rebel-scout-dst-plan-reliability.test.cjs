@@ -22,7 +22,10 @@ test('CrewSense 07:00-07:00 tours have the actual elapsed hour count in Chicago'
 });
 test('Staffing census counts the locally correct hours while retaining all other checks',()=>{
   const scrape=extract('async function performScrape(options={}){','function scrapeNow(options={}){');
-  assert.match(scrape,/Number\(r\.lengthHours\)===expectedRegularHours\(before\)/);
+  const regular=extract('function regularCensusRows(rows,date){','async function reportGroupEvidence');
+  assert.match(regular,/Number\(r\.lengthHours\)===expectedRegularHours\(date\)/);
+  assert.match(scrape,/regularRows=regularCensusRows\(rows,before\)/);
+  assert.match(scrape,/regularWithoutGroup===0/);
   assert.match(scrape,/regular>=MIN_REGULAR/);
   assert.match(scrape,/groups>=MIN_GROUPS/);
   assert.match(scrape,/full=\(stableBefore&&stableAfter\|\|independentlyStable\)&&noLoading&&result\.scrollSweepComplete/);
