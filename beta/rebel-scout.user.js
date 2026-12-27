@@ -97,8 +97,49 @@ function loadingVisible(){return[...document.querySelectorAll('[aria-busy="true"
 function rowMarker(t){return/Salary Step\s*\[1010\]|\bSub\s*\[1010\]|Additional Time|Disaster Relief|Overtime|OT Sign|Force Hire|Backfill|Trade|Swap|Open Slot|Vacation|Holiday|Sick|Leave|Time Off|Comp Time|FMLA|Bereavement/i.test(t)}
 function looksLikeScheduleRow(t){t=clean(t);return/\b\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}\b/.test(t)&&(rowMarker(t)||/^Open Slot\b/i.test(t))}
 function candidateElements(root=document){const pool=[...root.querySelectorAll('tr,[role="row"],li,article,section,div')].filter(el=>rendered(el)&&!ownElement(el)).map(el=>({el,text:clean(el.textContent)})).filter(x=>x.text.length>=8&&x.text.length<=900&&looksLikeScheduleRow(x.text));const selected=[];for(const item of pool.sort((a,b)=>a.text.length-b.text.length)){if(selected.some(x=>item.el.contains(x.el)))continue;selected.push(item)}return selected}
-const GROUP_RE=/\b(Engine|Truck|Medic|Quint|Rescue|Battalion|Brush|Squad|Tower|Ladder|Ambulance|Station)\s+\d{1,4}\b/i;
-function groupFor(el){let n=el;for(let d=0;n&&d<10;d++,n=n.parentElement){if(ownElement(n))continue;const text=clean(n.textContent).slice(0,5000),m=[...text.matchAll(new RegExp(GROUP_RE.source,'ig'))];if(m.length===1)return clean(m[0][0]);if(m.length>1&&d<=2)return clean(m[m.length-1][0])}let p=el.previousElementSibling;for(let i=0;p&&i<8;i++,p=p.previousElementSibling){const m=clean(p.textContent).match(GROUP_RE);if(m)return clean(m[0])}return''}
+// Group evidence must come from a rendered header, not a person's row or an
+// arbitrary apparatus name inside a large ancestor. Recognize both legacy
+// spaced labels and compact/abbreviated headers, but never guess a unit.
+const GROUP_RE=/^(Engine|Truck|Medic|Quint|Rescue|Battalion|Brush|Squad|Tower|Ladder|Ambulance|Station|BC|BR|SQ|TW|AMB|ST|E|T|M|Q|R|L)\s*[-#]?\s*(\d{1,4})(?:\s*\(\d+\))?$/i;
+const GROUP_NAMES={engine:'Engine',e:'Engine',truck:'Truck',t:'Truck',medic:'Medic',m:'Medic',quint:'Quint',q:'Quint',rescue:'Rescue',r:'Rescue',battalion:'Battalion',bc:'Battalion',brush:'Brush',br:'Brush',squad:'Squad',sq:'Squad',tower:'Tower',tw:'Tower',ladder:'Ladder',l:'Ladder',ambulance:'Ambulance',amb:'Ambulance',station:'Station',st:'Station'};
+function explicitGroupLabel(value){
+  const t=clean(value);
+  if(/^(?:overtime|ot)\s*sign[-\s]*up(?:s)?(?:\s*\(\d+\))?$/i.test(t))return 'Overtime Sign-Up';
+  const m=t.match(GROUP_RE);
+  return m?GROUP_NAMES[m[1].toLowerCase()]+' '+m[2]:'';
+}
+function groupHeadingEvidence(el){
+  if(!el||ownElement(el)||!rendered(el))return{label:'',boundary:false};
+  const t=clean(el.innerText||el.textContent),direct=explicitGroupLabel(t);
+  if(direct)return{label:direct,boundary:true};
+  const headings=[...el.querySelectorAll('h1,h2,h3,h4,h5,h6,th,summary,[role="heading"],[class*="header" i],[class*="title" i]')].filter(x=>!ownElement(x)&&rendered(x));
+  const labels=new Set(headings.map(x=>explicitGroupLabel(x.innerText||x.textContent)).filter(Boolean));
+  // A whole preceding group with schedule rows is a boundary, not evidence
+  // belonging to a row in the next group. Plain preceding rows may be skipped.
+  if(looksLikeScheduleRow(t))return{label:'',boundary:labels.size>0};
+  if(labels.size===1)return{label:[...labels][0],boundary:true};
+  if(labels.size>1)return{label:'',boundary:true};
+  const boundary=el.matches('h1,h2,h3,h4,h5,h6,th,summary,[role="heading"],[class*="header" i],[class*="title" i]')||headings.length>0;
+  return{label:'',boundary};
+}
+function groupFor(el){
+  let n=el;
+  for(let d=0;n&&d<10;d++,n=n.parentElement){
+    if(ownElement(n))continue;
+    // An explicitly named, visible ARIA group establishes a structural witness.
+    if(d>0&&rendered(n)&&n.matches('[role="group"],[role="region"]')){
+      const named=explicitGroupLabel(n.getAttribute('aria-label'));if(named)return named;
+    }
+    // Supports flat header/row lists and nested group wrappers; do not cross an
+    // unrecognized section heading. A blank label remains row-only.
+    for(let p=n.previousElementSibling,i=0;p&&i<120;p=p.previousElementSibling,i++){
+      const witness=groupHeadingEvidence(p);
+      if(witness.label)return witness.label;
+      if(witness.boundary)return '';
+    }
+  }
+  return '';
+}
 function hoursFrom(t){t=clean(t);let m=t.match(/\b(\d+(?:\.\d+)?)\s*(?:hrs?|hours?)(?:\s+(\d+)\s*min)?\b/i);if(m)return Math.round((+m[1]+ +(m[2]||0)/60)*100)/100;m=t.match(/\b(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\b/);if(!m)return null;let a=+m[1]+ +m[2]/60,b=+m[3]+ +m[4]/60;if(b<=a)b+=24;return Math.round((b-a)*100)/100}
 function scheduleType(t){t=clean(t);for(const re of[/Salary Step\s*\[1010\](?:\s*-\s*[^\[]+\[[^\]]+\])?/i,/\bSub\s*\[1010\]/i,/Additional Time[^\[]*(?:\[[^\]]+\])?/i,/Salary Disaster Relief[^\[]*(?:\[[^\]]+\])?/i,/Overtime[^\[]*(?:\[[^\]]+\])?/i]){const m=t.match(re);if(m)return clean(m[0])}return''}
 function personAndDuty(t){t=clean(t);if(/^Open Slot\b/i.test(t))return{personName:'Open Slot',dutyCode:''};const marker=t.search(/\s+(?=Salary Step\s*\[1010\]|Sub\s*\[1010\]|Additional Time|Salary Disaster Relief|Overtime|OT Sign|Force Hire|Backfill|Trade|Swap|Vacation|Holiday|Kelly|Sick|Leave|Time Off|Comp Time|FMLA|Bereavement)/i),prefix=clean(marker>0?t.slice(0,marker):t),tokens=prefix.split(' ').filter(Boolean),status=new Set(['S','A','O','V','H','K']),duties=new Set(['CAPT','CAPTAIN','BC','CHIEF','DE','DE-A','DE-B','DE-C','FF','FFA','FFB','FFC','TM','TILLER','TADE','TAC','SWING','FTO']);while(tokens.length&&status.has(tokens[tokens.length-1].toUpperCase()))tokens.pop();while(tokens.length&&tokens[tokens.length-1]==='-')tokens.pop();const out=[];while(tokens.length&&duties.has(tokens[tokens.length-1].toUpperCase()))out.unshift(tokens.pop());while(tokens.length&&tokens[tokens.length-1]==='-')tokens.pop();if(tokens.length>2&&/^\d+$/.test(tokens[tokens.length-1]))tokens.pop();return{personName:clean(tokens.join(' ')).slice(0,180),dutyCode:clean(out.join(' '))}}
@@ -149,7 +190,8 @@ async function captureSignupNow(options={}){
     if(expected&&after!==expected)throw new Error('CrewSense rendered '+after+', not requested '+expected+'.');
     const signupRows=result.rows.filter(r=>/\bovertime\s+sign\s*up\b|\bot\s*sign[- ]?up\b/i.test(String((r.assignment||'')+' '+(r.assignmentGroup||'')+' '+(r.scheduleType||'')+' '+(r.rawText||'')))&&!/^open slot\b/i.test(clean(r.personName)));
     const noLoading=!loadingVisible();
-    const complete=stableBefore&&stableAfter&&noLoading&&result.scrollSweepComplete;
+    const witnessedGroups=new Set(result.rows.map(r=>r.assignmentGroup).filter(Boolean));
+    const complete=stableBefore&&stableAfter&&noLoading&&result.scrollSweepComplete&&witnessedGroups.size>=MIN_GROUPS;
     const capturedAt=new Date().toISOString();
     const batchId='signup-direct:'+before+':'+Date.now()+':'+hash32(JSON.stringify(signupRows.map(r=>[r.personName,r.rawText])));
     const payload={batchId,workDate:before,capturedAt,sourceVersion:'rebel-scout-'+VERSION,source:'Vector Scheduling ListView / OT Sign-up',pageUrl:location.href,captureComplete:complete,diagnostics:{pageStable:stableBefore&&stableAfter,noLoadingIndicator:noLoading,dateConfidence:'high',listContainerFound:true,emptyStateConfirmed:complete&&signupRows.length===0,directSignupRefresh:true,scrollSweepComplete:result.scrollSweepComplete},rows:signupRows.map((r,index)=>({personName:r.personName,personId:r.personId,signupOrder:index+1,signupTimeText:'',rawText:r.rawText}))};
