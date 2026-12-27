@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rebel Scout
 // @namespace    mission-vector-check-it-rebel-scout
-// @version      1.1.53
+// @version      1.1.54
 // @updateURL    https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @downloadURL  https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @description  Read-only CrewSense staffing and overtime collector for Mission Vector Check It.
@@ -24,7 +24,7 @@
 (function(){
 'use strict';
 if (window.top !== window.self || window.MVCI_REBEL_SCOUT_CORE) return;
-const VERSION='1.1.53';
+const VERSION='1.1.54';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='rebelScoutPairingV1';
 const LEGACY_PAIR_KEYS=['vectorStaffingCollectorPairing_v1','vectorOvertimeCollectorPairing_v1'];
@@ -45,7 +45,7 @@ migrateLegacy();
 /* --- Staffing collector: consolidated from verified vector-staffing-bridge 0.29.0 --- */
 (function(){
 'use strict';
-const VERSION='1.1.53';
+const VERSION='1.1.54';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='vectorStaffingCollectorPairing_v1';
 const STABLE_MS=900;
@@ -97,8 +97,101 @@ function loadingVisible(){return[...document.querySelectorAll('[aria-busy="true"
 function rowMarker(t){return/Salary Step\s*\[1010\]|\bSub\s*\[1010\]|Additional Time|Disaster Relief|Overtime|OT Sign|Force Hire|Backfill|Trade|Swap|Open Slot|Vacation|Holiday|Sick|Leave|Time Off|Comp Time|FMLA|Bereavement/i.test(t)}
 function looksLikeScheduleRow(t){t=clean(t);return/\b\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}\b/.test(t)&&(rowMarker(t)||/^Open Slot\b/i.test(t))}
 function candidateElements(root=document){const pool=[...root.querySelectorAll('tr,[role="row"],li,article,section,div')].filter(el=>rendered(el)&&!ownElement(el)).map(el=>({el,text:clean(el.textContent)})).filter(x=>x.text.length>=8&&x.text.length<=900&&looksLikeScheduleRow(x.text));const selected=[];for(const item of pool.sort((a,b)=>a.text.length-b.text.length)){if(selected.some(x=>item.el.contains(x.el)))continue;selected.push(item)}return selected}
-const GROUP_RE=/\b(Engine|Truck|Medic|Quint|Rescue|Battalion|Brush|Squad|Tower|Ladder|Ambulance|Station)\s+\d{1,4}\b/i;
-function groupFor(el){let n=el;for(let d=0;n&&d<10;d++,n=n.parentElement){if(ownElement(n))continue;const text=clean(n.textContent).slice(0,5000),m=[...text.matchAll(new RegExp(GROUP_RE.source,'ig'))];if(m.length===1)return clean(m[0][0]);if(m.length>1&&d<=2)return clean(m[m.length-1][0])}let p=el.previousElementSibling;for(let i=0;p&&i<8;i++,p=p.previousElementSibling){const m=clean(p.textContent).match(GROUP_RE);if(m)return clean(m[0])}return''}
+// Group evidence must come from a rendered header, not a person's row or an
+// arbitrary apparatus name inside a large ancestor. Recognize both legacy
+// spaced labels and compact/abbreviated headers, but never guess a unit.
+const GROUP_RE=/^(Engine|Truck|Medic|Quint|Rescue|Battalion(?: Chief)?|Brush|Squad|Tower|Ladder|Ambulance|Station|BC|BR|SQ|TW|AMB|ST|E|T|M|Q|R|L)\s*[-#]?\s*(\d{1,4})(?:\s*\(\d+\))?$/i;
+const GROUP_NAMES={engine:'Engine',e:'Engine',truck:'Truck',t:'Truck',medic:'Medic',m:'Medic',quint:'Quint',q:'Quint',rescue:'Rescue',r:'Rescue',battalion:'Battalion','battalion chief':'Battalion',bc:'Battalion',brush:'Brush',br:'Brush',squad:'Squad',sq:'Squad',tower:'Tower',tw:'Tower',ladder:'Ladder',l:'Ladder',ambulance:'Ambulance',amb:'Ambulance',station:'Station',st:'Station'};
+function explicitGroupLabel(value){
+  const t=clean(value);
+  if(/^(?:overtime|ot)\s*sign[-\s]*up(?:s)?(?:\s*\(\d+\))?$/i.test(t))return 'Overtime Sign-Up';
+  const m=t.match(GROUP_RE);
+  return m?GROUP_NAMES[m[1].toLowerCase()]+' '+m[2]:'';
+}
+const HEADER_SELECTOR='h1,h2,h3,h4,h5,h6,th,caption,legend,summary,[role="heading"],[role="rowheader"],[role="columnheader"],[class*="header" i],[class*="heading" i],[class*="title" i],[class*="group-name" i],[class*="resource-name" i]';
+const GROUP_WRAPPER_SELECTOR='[role="group"],[role="region"],fieldset';
+function visibleText(el){return clean(typeof el.innerText==='string'?el.innerText:el.textContent)}
+function groupHeadingEvidence(el){
+  if(!el||ownElement(el)||!rendered(el))return{label:'',boundary:false};
+  const t=visibleText(el),direct=explicitGroupLabel(t);
+  if(direct)return{label:direct,boundary:true};
+  const headings=[...el.querySelectorAll(HEADER_SELECTOR)].filter(x=>!ownElement(x)&&rendered(x));
+  const labels=new Set(headings.map(x=>explicitGroupLabel(visibleText(x))).filter(Boolean));
+  const boundary=el.matches(HEADER_SELECTOR)||el.matches(GROUP_WRAPPER_SELECTOR)||headings.length>0;
+  // A previous wrapper containing ANY group/section heading and a schedule
+  // row is another section, even when its heading is not recognized. Do not
+  // leak the label of a preceding unit through this boundary.
+  if(looksLikeScheduleRow(t))return{label:'',boundary};
+  if(labels.size===1)return{label:[...labels][0],boundary:true};
+  if(labels.size>1)return{label:'',boundary:true};
+  return{label:'',boundary};
+}
+function groupFor(el){
+  let n=el;
+  for(let d=0;n&&d<10;d++,n=n.parentElement){
+    if(ownElement(n))continue;
+    if(d>0&&rendered(n)&&n.matches(GROUP_WRAPPER_SELECTOR)){
+      const aria=clean(n.getAttribute('aria-label')),ids=clean(n.getAttribute('aria-labelledby'));
+      const labelled=ids?ids.split(/\s+/).map(id=>n.ownerDocument?.getElementById(id)).filter(x=>x&&rendered(x)&&!ownElement(x)).map(visibleText).join(' '):'';
+      const witnesses=new Set([aria,labelled].map(explicitGroupLabel).filter(Boolean));
+      if(witnesses.size===1)return [...witnesses][0];
+      if(witnesses.size>1||aria||labelled)return '';
+    }
+    // Flat header/row lists and nested group wrappers. Unknown or ambiguous
+    // boundaries fail closed; a blank label remains row-only.
+    for(let p=n.previousElementSibling,i=0;p&&i<120;p=p.previousElementSibling,i++){
+      const witness=groupHeadingEvidence(p);
+      if(witness.label)return witness.label;
+      if(witness.boundary)return '';
+    }
+  }
+  return '';
+}
+// Only known apparatus labels, group counts and non-person structural tags
+// leave this helper. No HTML, roster names, credentials or arbitrary text.
+function groupEvidenceSummary(rows,root=document){
+  const groupRows=Object.create(null),tags=Object.create(null),labels=new Set(),unknownShapes=new Set();
+  for(const r of rows){const group=explicitGroupLabel(r.assignmentGroup);if(group)groupRows[group]=(groupRows[group]||0)+1;}
+  let headings=0,recognized=0;
+  for(const el of root.querySelectorAll(HEADER_SELECTOR+','+GROUP_WRAPPER_SELECTOR)){
+    if(ownElement(el)||!rendered(el))continue;
+    headings++;
+    const tag=String(el.tagName||'').toUpperCase();if(/^[A-Z][A-Z0-9-]{0,15}$/.test(tag))tags[tag]=(tags[tag]||0)+1;
+    const label=explicitGroupLabel(el.getAttribute('aria-label'))||explicitGroupLabel(visibleText(el));
+    if(label){recognized++;labels.add(label);}
+    else if(unknownShapes.size<24){
+      const t=visibleText(el);
+      if(t.length<=100&&!looksLikeScheduleRow(t)&&/\b(?:engine|truck|medic|battalion|brush|squad|station|rescue|ladder|ambulance|overtime|ot)\b|\b(?:BC|SQ|E|T|M|Q|R|L)[-# ]?\d/i.test(t)){
+        // Preserve only vocabulary relevant to apparatus headings, digits
+        // near known labels, and separators. Arbitrary text is redacted.
+        const shape=t.replace(/[A-Za-z]+/g,w=>/^(?:engine|truck|medic|quint|rescue|battalion|chief|brush|squad|tower|ladder|ambulance|station|bc|br|sq|tw|amb|st|e|t|m|q|r|l|ot|overtime|sign|up|signup|shift|a|b|c)$/i.test(w)?w.toLowerCase():'<word>').replace(/\d{5,}/g,'<number>').replace(/[^a-z0-9 <>#()\[\]:|/_-]/gi,'?');
+        unknownShapes.add(shape);
+      }
+    }
+  }
+  return{rows:rows.length,groupedRows:rows.filter(r=>explicitGroupLabel(r.assignmentGroup)).length,groupRows,
+    visibleHeadingCount:headings,recognizedHeadingCount:recognized,recognizedLabels:[...labels].sort(),unrecognizedUnitHeadingShapes:[...unknownShapes].sort(),headingTags:tags};
+}
+function regularCensusRows(rows,date){
+  return rows.filter(r=>/Salary Step\s*\[1010\]/i.test(r.scheduleType||r.rawText)&&Number(r.lengthHours)===expectedRegularHours(date)&&!/Sub\s*\[1010\]|Additional Time|Overtime|OT Sign|Force Hire|Backfill|Disaster Relief|Trade|Swap|Vacation|Sick|Leave|Time Off/i.test(r.rawText));
+}
+async function reportGroupEvidence(date,rows){
+  const guardKey='rebelScoutGroupDiagnosticV1',now=Date.now(),last=Number(GM_getValue(guardKey,0))||0;
+  if(now-last<6*60*60*1000)return;
+  // Throttle before attempting the network request, even if delivery fails.
+  GM_setValue(guardKey,now);
+  try{
+    const summary=groupEvidenceSummary(rows);
+    summary.regularRowsWithoutGroup=regularCensusRows(rows,date).filter(r=>!explicitGroupLabel(r.assignmentGroup)).length;
+    await window.MVCI_REBEL_SCOUT_CORE.post({version:'rebel-scout-'+VERSION,scoutDiagnostic:{
+      diagnosticId:'staffing-group-witness:'+date+':'+now,runtimeVersion:'rebel-scout-'+VERSION,
+      kind:'checkpoint',actionType:'manual_workflow',targetDate:date,renderedDate:date,
+      stage:'staffing_group_witness',occurredAt:new Date(now).toISOString(),
+      message:'Read-only staffing group evidence: '+summary.groupedRows+'/'+summary.rows+' rows associated with explicit groups; '+summary.regularRowsWithoutGroup+' regular rows lack a group.',
+      pagePath:location.pathname,snapshot:summary
+    }});
+  }catch(_){/* Diagnostic failure never changes the actual capture receipt. */}
+}
 function hoursFrom(t){t=clean(t);let m=t.match(/\b(\d+(?:\.\d+)?)\s*(?:hrs?|hours?)(?:\s+(\d+)\s*min)?\b/i);if(m)return Math.round((+m[1]+ +(m[2]||0)/60)*100)/100;m=t.match(/\b(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\b/);if(!m)return null;let a=+m[1]+ +m[2]/60,b=+m[3]+ +m[4]/60;if(b<=a)b+=24;return Math.round((b-a)*100)/100}
 function scheduleType(t){t=clean(t);for(const re of[/Salary Step\s*\[1010\](?:\s*-\s*[^\[]+\[[^\]]+\])?/i,/\bSub\s*\[1010\]/i,/Additional Time[^\[]*(?:\[[^\]]+\])?/i,/Salary Disaster Relief[^\[]*(?:\[[^\]]+\])?/i,/Overtime[^\[]*(?:\[[^\]]+\])?/i]){const m=t.match(re);if(m)return clean(m[0])}return''}
 function personAndDuty(t){t=clean(t);if(/^Open Slot\b/i.test(t))return{personName:'Open Slot',dutyCode:''};const marker=t.search(/\s+(?=Salary Step\s*\[1010\]|Sub\s*\[1010\]|Additional Time|Salary Disaster Relief|Overtime|OT Sign|Force Hire|Backfill|Trade|Swap|Vacation|Holiday|Kelly|Sick|Leave|Time Off|Comp Time|FMLA|Bereavement)/i),prefix=clean(marker>0?t.slice(0,marker):t),tokens=prefix.split(' ').filter(Boolean),status=new Set(['S','A','O','V','H','K']),duties=new Set(['CAPT','CAPTAIN','BC','CHIEF','DE','DE-A','DE-B','DE-C','FF','FFA','FFB','FFC','TM','TILLER','TADE','TAC','SWING','FTO']);while(tokens.length&&status.has(tokens[tokens.length-1].toUpperCase()))tokens.pop();while(tokens.length&&tokens[tokens.length-1]==='-')tokens.pop();const out=[];while(tokens.length&&duties.has(tokens[tokens.length-1].toUpperCase()))out.unshift(tokens.pop());while(tokens.length&&tokens[tokens.length-1]==='-')tokens.pop();if(tokens.length>2&&/^\d+$/.test(tokens[tokens.length-1]))tokens.pop();return{personName:clean(tokens.join(' ')).slice(0,180),dutyCode:clean(out.join(' '))}}
@@ -106,7 +199,28 @@ function hash32(t){let h=0x811c9dc5;for(let i=0;i<t.length;i++){h^=t.charCodeAt(
 function makeRow(item){const rawText=clean(item.text),group=groupFor(item.el),pd=personAndDuty(rawText),lengthHours=hoursFrom(rawText);return{personId:`dom-${hash32((pd.personName||rawText).toLowerCase())}`,personName:pd.personName,activity:'Work Shift',assignment:group,assignmentGroup:group,dutyCode:pd.dutyCode,scheduleType:scheduleType(rawText),...(Number.isFinite(lengthHours)?{lengthHours}:{}),captureQuality:group?'row+group':'row-only',rawText}}
 function findScroller(el){let n=el?.parentElement||null;for(let d=0;n&&d<12;d++,n=n.parentElement){const s=getComputedStyle(n);if(n.scrollHeight>n.clientHeight+80&&/(auto|scroll)/i.test(s.overflowY||''))return n}return null}
 function merge(target,items){for(const item of items){const r=makeRow(item);if(!r.personName||!r.rawText)continue;const k=`${r.assignmentGroup}|${r.rawText}`;if(!target.has(k))target.set(k,r)}}
-async function sweep(){const found=new Map(),initial=candidateElements();merge(found,initial);const scroller=findScroller(initial[0]?.el);if(!scroller)return{rows:[...found.values()],scrollSweepComplete:true,scroller:'none'};const original=scroller.scrollTop,max=Math.max(0,scroller.scrollHeight-scroller.clientHeight),step=Math.max(180,Math.floor(scroller.clientHeight*.7));let bottom=false;try{for(let pos=0,loops=0;pos<=max+step&&loops<120;pos+=step,loops++){scroller.scrollTop=Math.min(pos,max);await wait(document.hidden?180:90);merge(found,candidateElements(scroller));if(scroller.scrollTop>=max-3){bottom=true;merge(found,candidateElements(scroller));break}}}finally{scroller.scrollTop=original;await wait(160)}return{rows:[...found.values()],scrollSweepComplete:bottom,scroller:'element'}}
+function observedEmptySignupHeader(root=document){
+  return [...root.querySelectorAll(HEADER_SELECTOR+','+GROUP_WRAPPER_SELECTOR)].some(el=>
+    !ownElement(el)&&rendered(el)&&/^(?:overtime|ot)\s*sign[-\s]*up(?:s)?\s*\(0\)$/i.test(visibleText(el)));
+}
+async function sweep(){
+  const found=new Map(),initial=candidateElements();
+  let signupEmptyExplicit=observedEmptySignupHeader();
+  merge(found,initial);
+  const scroller=findScroller(initial[0]?.el);
+  if(!scroller)return{rows:[...found.values()],scrollSweepComplete:true,scroller:'none',signupEmptyExplicit};
+  const original=scroller.scrollTop,max=Math.max(0,scroller.scrollHeight-scroller.clientHeight),step=Math.max(180,Math.floor(scroller.clientHeight*.7));
+  let bottom=false;
+  try{
+    for(let pos=0,loops=0;pos<=max+step&&loops<120;pos+=step,loops++){
+      scroller.scrollTop=Math.min(pos,max);await wait(document.hidden?180:90);
+      merge(found,candidateElements(scroller));
+      signupEmptyExplicit=signupEmptyExplicit||observedEmptySignupHeader(scroller);
+      if(scroller.scrollTop>=max-3){bottom=true;merge(found,candidateElements(scroller));break;}
+    }
+  }finally{scroller.scrollTop=original;await wait(160);}
+  return{rows:[...found.values()],scrollSweepComplete:bottom,scroller:'element',signupEmptyExplicit};
+}
 async function waitStable(max=10000){const start=Date.now();while(Date.now()-start<max){if(Date.now()-state.lastMutationAt>=STABLE_MS&&!loadingVisible())return true;await wait(document.hidden?250:100)}return false}
 async function verifyPair(p){return window.MVCI_REBEL_SCOUT_CORE.verify(p)}
 async function configure(){return window.MVCI_REBEL_SCOUT_CORE.configure()}
@@ -126,7 +240,7 @@ async function independentlyVerifyStableRoster(workDate,first){
     domDisplayedDate()===workDate && first.rows.length===second.rows.length &&
     censusFingerprint(second.rows)===fingerprint;
 }
-async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regular=rows.filter(r=>/Salary Step\s*\[1010\]/i.test(r.scheduleType||r.rawText)&&Number(r.lengthHours)===expectedRegularHours(before)&&!/Sub\s*\[1010\]|Additional Time|Overtime|OT Sign|Force Hire|Backfill|Disaster Relief|Trade|Swap|Vacation|Sick|Leave|Time Off/i.test(r.rawText)).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),full=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);state.status=body?.staffing?.quality==='good'?'sent-good':'sent-partial';state.lastCapture={date:before,rows:rows.length,regular,groups,full,quality:body?.staffing?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
+async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regularRows=regularCensusRows(rows,before),regular=regularRows.length,regularWithoutGroup=regularRows.filter(r=>!explicitGroupLabel(r.assignmentGroup)).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),full=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS&&regularWithoutGroup===0,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,regularRowsWithoutGroup:regularWithoutGroup,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);state.status=full&&body?.staffing?.quality==='good'?'sent-good':'sent-partial';state.lastCapture={date:before,rows:rows.length,regular,regularWithoutGroup,groups,full,quality:body?.staffing?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};if(!full||state.lastCapture.quality!=='good')void reportGroupEvidence(before,rows);return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
 function scrapeNow(options={}){if(state.currentPromise)return state.currentPromise;state.currentPromise=performScrape(options);return state.currentPromise}
 function status(){return{paired:paired(),running:state.running,status:state.status,lastCapture:state.lastCapture,lastError:state.lastError,renderedDate:domDisplayedDate(),version:VERSION}}
 function mutationRelevant(m){const target=m.target?.nodeType===1?m.target:m.target?.parentElement;if(target&&ownElement(target))return false;if(m.type==='childList'){const nodes=[...m.addedNodes,...m.removedNodes];if(nodes.length&&nodes.every(n=>{const el=n.nodeType===1?n:n.parentElement;return el?ownElement(el):false}))return false}return true}
@@ -149,14 +263,15 @@ async function captureSignupNow(options={}){
     if(expected&&after!==expected)throw new Error('CrewSense rendered '+after+', not requested '+expected+'.');
     const signupRows=result.rows.filter(r=>/\bovertime\s+sign\s*up\b|\bot\s*sign[- ]?up\b/i.test(String((r.assignment||'')+' '+(r.assignmentGroup||'')+' '+(r.scheduleType||'')+' '+(r.rawText||'')))&&!/^open slot\b/i.test(clean(r.personName)));
     const noLoading=!loadingVisible();
-    const complete=stableBefore&&stableAfter&&noLoading&&result.scrollSweepComplete;
+    const witnessedGroups=new Set(result.rows.map(r=>r.assignmentGroup).filter(Boolean));
+    const complete=stableBefore&&stableAfter&&noLoading&&result.scrollSweepComplete&&witnessedGroups.size>=MIN_GROUPS&&(signupRows.length>0?signupRows.every(r=>r.assignmentGroup==='Overtime Sign-Up'):result.signupEmptyExplicit===true);
     const capturedAt=new Date().toISOString();
     const batchId='signup-direct:'+before+':'+Date.now()+':'+hash32(JSON.stringify(signupRows.map(r=>[r.personName,r.rawText])));
-    const payload={batchId,workDate:before,capturedAt,sourceVersion:'rebel-scout-'+VERSION,source:'Vector Scheduling ListView / OT Sign-up',pageUrl:location.href,captureComplete:complete,diagnostics:{pageStable:stableBefore&&stableAfter,noLoadingIndicator:noLoading,dateConfidence:'high',listContainerFound:true,emptyStateConfirmed:complete&&signupRows.length===0,directSignupRefresh:true,scrollSweepComplete:result.scrollSweepComplete},rows:signupRows.map((r,index)=>({personName:r.personName,personId:r.personId,signupOrder:index+1,signupTimeText:'',rawText:r.rawText}))};
+    const payload={batchId,workDate:before,capturedAt,sourceVersion:'rebel-scout-'+VERSION,source:'Vector Scheduling ListView / OT Sign-up',pageUrl:location.href,captureComplete:complete,diagnostics:{pageStable:stableBefore&&stableAfter,noLoadingIndicator:noLoading,dateConfidence:'high',listContainerFound:true,emptyStateConfirmed:complete&&signupRows.length===0&&result.signupEmptyExplicit===true,directSignupRefresh:true,scrollSweepComplete:result.scrollSweepComplete},rows:signupRows.map((r,index)=>({personName:r.personName,personId:r.personId,signupOrder:index+1,signupTimeText:'',rawText:r.rawText}))};
     const body=await window.MVCI_REBEL_SCOUT_CORE.post({version:'rebel-scout-'+VERSION,signupCapture:payload});
     const resultBody=body?.signup||body?.results?.signup||body?.signupCapture||body;
     state.status=resultBody?.quality==='good'?'sent-good-signup':'sent-signup';
-    state.lastCapture={date:before,rows:signupRows.length,regular:0,groups:0,full:complete,quality:resultBody?.quality||'unknown',at:capturedAt,sourceVersion:'rebel-scout-'+VERSION,signupOnly:true,batchId};
+    state.lastCapture={date:before,rows:signupRows.length,regular:0,groups:witnessedGroups.size,full:complete,quality:resultBody?.quality||'unknown',at:capturedAt,sourceVersion:'rebel-scout-'+VERSION,signupOnly:true,batchId};
     return{...status(),signupCapture:resultBody,batchId,signupRows:signupRows.length};
   }catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}
   finally{stopObservation();state.running=false;state.currentPromise=null}
@@ -169,7 +284,7 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
 
   if (window.MVCI_REBEL_SCOUT_OT) return;
 
-  const VERSION = '1.1.38';
+  const VERSION = '1.1.54';
   const ENDPOINT = 'https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
   const PAIR_KEY = 'vectorOvertimeCollectorPairing_v1';
   const SHARED_PAIR_KEY = 'vectorStaffingCollectorPairing_v1';
@@ -274,7 +389,7 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
 
   function rankingElements(root = document) {
     const pool = [...root.querySelectorAll('tr,[role="row"],li,article,div')]
-      .filter(el => el.id !== UI_ID && !el.closest(`#${UI_ID}`))
+      .filter(el => rendered(el) && el.id !== UI_ID && !el.closest(`#${UI_ID},[id^="mvci-"]`))
       .map(el => ({ el, parsed: parseRankingText(el.textContent) }))
       .filter(x => x.parsed);
     const selected = [];
@@ -374,14 +489,13 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
   }
   function stopCaptureObservation(){captureObserver?.disconnect();captureObserver=null;}
 
-  async function captureRanking({ force = false } = {}) {
+  async function captureRanking({ force = false, expectedDate = '' } = {}) {
     if (state.running || !isRankingPage()) return { skipped: true, reason: 'busy-or-not-ranking-page' };
     if (!isPaired()) {
       state.status = 'error';
       state.lastError = 'Pair the Scheduling bridge first; this collector now reuses that pairing automatically.';
       renderStatus();
-      alert(state.lastError);
-      return { skipped: true, reason: 'not-paired' };
+      return { skipped: true, reason: 'not-paired', error: state.lastError };
     }
 
     state.running = true;
@@ -389,11 +503,12 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
     startCaptureObservation();
     renderStatus();
     try {
-      await waitStable();
+      const stableBefore=await waitStable();
       const before = detectForecastDate();
       if (!before.date) throw new Error('Could not identify the Global OT List forecast date.');
+      if(expectedDate&&before.date!==expectedDate)throw new Error('CrewSense ranking date '+before.date+' does not match '+expectedDate+'.');
       const sweep = await sweepRanking();
-      await waitStable(2500);
+      const stableAfter=await waitStable(2500);
       const after = detectForecastDate();
       if (after.date !== before.date) throw new Error('Forecast date changed during capture. Try again.');
 
@@ -411,13 +526,13 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
         tier: 'Tier 1',
         pageUrl: location.href,
         rows,
-        captureComplete: rows.length >= MIN_COMPLETE_ROWS && diag.sequential && diag.uniqueNames && diag.michaelFound && diag.scrollSweepComplete,
+        captureComplete: stableBefore&&stableAfter&&diag.pageStable&&diag.noLoadingIndicator&&diag.dateConfidence==='high'&&rows.length >= MIN_COMPLETE_ROWS && diag.sequential && diag.uniqueNames && diag.michaelFound && diag.scrollSweepComplete,
         diagnostics: diag,
       };
       const body = await postRanking(payload);
       state.lastDigest = digest;
       state.lastSentAt = Date.now();
-      state.status = body?.ranking?.quality === 'good' ? 'sent-good' : 'sent-partial';
+      state.status = payload.captureComplete&&body?.ranking?.quality === 'good' ? 'sent-good' : 'sent-partial';
       state.lastError = '';
       saveJSON(STATE_KEY, { lastDigest: state.lastDigest, lastSentAt: state.lastSentAt, lastDate: before.date, rows: rows.length, version: VERSION });
       renderStatus();
@@ -427,7 +542,6 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
       state.lastError = String(err?.message || err);
       console.warn('Mission Vector Check It OT collector:', err);
       renderStatus();
-      alert(`OT ranking capture failed: ${state.lastError}`);
       return { ok: false, error: state.lastError };
     } finally {
       stopCaptureObservation();
@@ -449,7 +563,7 @@ GM_deleteValue('rebelScoutActionInputV1');
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT_ACTIONS)return;
-const VERSION='1.1.53';
+const VERSION='1.1.54';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 const STATE_KEY='rebelScoutActionInputV1';
 const SYNC_KEY='rebelScoutSyncQueueV1';
@@ -805,7 +919,7 @@ window.MVCI_REBEL_SCOUT_ACTIONS=Object.freeze({
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT)return;
-const VERSION='1.1.53';
+const VERSION='1.1.54';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 function compareScoutVersions(a,b){
  const digits=v=>String(v||'').split('.').map(x=>Number(x)||0);
@@ -1028,8 +1142,8 @@ function chooseStaffingReport(){
 function mergeNewNeeded(q,plan){const hardSafety=Math.max(1,Number(q.hardSafetyMax)||250),budget=Number(q.schemaVersion)>=3?Math.max(1,Math.min(hardSafety,Number(q.sessionBudget)||18)):hardSafety,done=new Set(q.successKeys||[]),failed=new Set((q.finalFailures||[]).map(x=>x.key)),existing=new Set((q.items||[]).slice(q.index||0).map(itemKey)),session=new Set(q.sessionKeys||[]);for(const k of done)session.add(k);for(const k of failed)session.add(k);for(const k of existing)session.add(k);let added=0;for(const raw of(plan?.worklist||[])){if(session.size>=budget)break;const type=raw.type==='staffing'?'staffing':raw.type==='overtime'?'overtime':raw.type==='ranking'?'overtime':raw.type;const item={...raw,type};if(!['staffing','overtime'].includes(item.type)||!/^(20\d{2})-\d{2}-\d{2}$/.test(clean(item.workDate)))continue;const k=itemKey(item);if(done.has(k)||failed.has(k)||existing.has(k)||session.has(k))continue;q.items.push(item);existing.add(k);session.add(k);added++}q.sessionKeys=[...session];q.totalAdded=session.size;return added}
 async function navigateFor(item,q){const date=item.workDate,key=itemKey(item);if(item.type==='staffing'){if(!isListView()){location.assign(listViewUrl(date));return false}if(actualVisibleDate()===date)return true;const h=targetHash(date);q.navReloads=q.navReloads||{};if(location.hash===h){try{await waitForTargetDate(date,'staffing',30000);if(q.navReloads)delete q.navReloads[key];saveQueue(q);return true}catch(e){q.navReloads[key]=(Number(q.navReloads[key])||0)+1;saveQueue(q);if(q.navReloads[key]>2)throw new Error(`CrewSense did not render ${date} after waiting on the already-correct ListView URL (${actualVisibleDate()||'no rendered date detected'}).`);location.reload();return false}}location.hash=h;await waitForTargetDate(date,'staffing');if(q.navReloads)delete q.navReloads[key];saveQueue(q);return true}
 if(!isRankingPage()||actualVisibleDate()!==date){const target=rankingUrl(date);q.navReloads=q.navReloads||{};if(location.href===target){try{await waitForTargetDate(date,'overtime',30000);if(q.navReloads)delete q.navReloads[key];saveQueue(q);return true}catch(e){q.navReloads[key]=(Number(q.navReloads[key])||0)+1;saveQueue(q);if(q.navReloads[key]>2)throw new Error(`OT Rankings did not render ${date} after waiting on the already-correct URL (${actualVisibleDate()||'no rendered date detected'}).`);location.reload();return false}}location.assign(target);return false}return true}
-async function collectStaffing(date){await waitForTargetDate(date,'staffing');const api=window.MVCI_REBEL_SCOUT_STAFFING;if(!api?.scrapeNow)throw new Error('Rebel Scout staffing collector is unavailable.');await wait(650);const started=Date.now();let thrown='';try{await api.scrapeNow({expectedDate:date})}catch(e){thrown=clean(e?.message||e)}const s=api.status?.()||{},fresh=s.lastCapture?.date===date&&Date.parse(s.lastCapture?.at||'')>=started-1000,last=s.lastError||thrown||s.status||'unknown';if(s.status==='sent-good'&&fresh)return `Staffing ${date}: ${s.lastCapture.rows} rows, ${s.lastCapture.regular} regular full-duty.`;throw new Error(`Staffing ${date} did not pass the full-census verification (${last}).`)}
-async function collectOvertime(date){await waitForTargetDate(date,'overtime');const api=window.MVCI_REBEL_SCOUT_OT;if(!api?.captureRanking)throw new Error('Rebel Scout overtime collector is unavailable.');const r=await api.captureRanking({force:true});if(r?.ranking?.quality==='good')return `OT priority ${date}: accepted.`;throw new Error(`OT priority ${date} did not pass verification (${r?.error||r?.ranking?.quality||'unknown'}).`)}
+async function collectStaffing(date){await waitForTargetDate(date,'staffing');const api=window.MVCI_REBEL_SCOUT_STAFFING;if(!api?.scrapeNow)throw new Error('Rebel Scout staffing collector is unavailable.');await wait(650);const started=Date.now();let thrown='';try{await api.scrapeNow({expectedDate:date})}catch(e){thrown=clean(e?.message||e)}const s=api.status?.()||{},fresh=s.lastCapture?.date===date&&Date.parse(s.lastCapture?.at||'')>=started-1000,last=s.lastError||thrown||(fresh?s.status+'; '+s.lastCapture.groups+' groups, '+(s.lastCapture.regularWithoutGroup??'unknown')+' regular rows without groups':s.status)||'unknown';if(s.status==='sent-good'&&fresh)return `Staffing ${date}: ${s.lastCapture.rows} rows, ${s.lastCapture.regular} regular full-duty.`;throw new Error(`Staffing ${date} did not pass the full-census verification (${last}).`)}
+async function collectOvertime(date){await waitForTargetDate(date,'overtime');const api=window.MVCI_REBEL_SCOUT_OT;if(!api?.captureRanking)throw new Error('Rebel Scout overtime collector is unavailable.');const r=await api.captureRanking({force:true,expectedDate:date});if(r?.ranking?.quality==='good'&&api.state?.status==='sent-good')return `OT priority ${date}: accepted.`;throw new Error(`OT priority ${date} did not pass verification (${r?.error||r?.ranking?.quality||'unknown'}).`)}
 function reconcileVerifiedStaffingFailures(q,plan){
   if(!Array.isArray(plan?.captures) || !Array.isArray(plan?.worklist) ||
       plan?.config?.captureQueryTruncated === true || !Number.isFinite(Number(q?.startedAt))) return 0;
@@ -1147,7 +1261,7 @@ function startShiftWatch(){
   patrolCurrentShift();
 }
 async function captureCurrentStaffing(){try{state.busy=true;render();const d=actualVisibleDate();if(!isListView()||!d)throw new Error('Open a CrewSense ListView staffing date first.');const r=await window.MVCI_REBEL_SCOUT_STAFFING.scrapeNow({expectedDate:d});saveStatus(`Staffing ${d} captured (${r?.lastCapture?.rows??'unknown'} rows).`,r?.status==='sent-good'?'success':'info')}catch(e){saveStatus(clean(e?.message||e),'error')}finally{state.busy=false;render()}}
-async function captureCurrentOT(){try{state.busy=true;render();if(!isRankingPage())throw new Error('Open the CrewSense Global OT Rankings page first.');const d=actualVisibleDate();const r=await window.MVCI_REBEL_SCOUT_OT.captureRanking({force:true});saveStatus(`OT ranking ${d||''} captured (${r?.ranking?.quality||'unknown'}).`,r?.ranking?.quality==='good'?'success':'info')}catch(e){saveStatus(clean(e?.message||e),'error')}finally{state.busy=false;render()}}
+async function captureCurrentOT(){try{state.busy=true;render();if(!isRankingPage())throw new Error('Open the CrewSense Global OT Rankings page first.');const d=actualVisibleDate();const r=await window.MVCI_REBEL_SCOUT_OT.captureRanking({force:true,expectedDate:d});saveStatus(`OT ranking ${d||''} captured (${r?.ranking?.quality||'unknown'}).`,r?.ranking?.quality==='good'?'success':'info')}catch(e){saveStatus(clean(e?.message||e),'error')}finally{state.busy=false;render()}}
 async function runNextAction(){const api=window.MVCI_REBEL_SCOUT_ACTIONS;if(!api)throw new Error('Action input module is unavailable.');const trace=window.MVCI_REBEL_SCOUT_TRACE,st=api.status?.()||{};if(st.actionType==='schedule'&&st.stage==='prepared'){if(st.testOnly===true)throw new Error('This schedule preview is test-only. Clear the local action state from Tools / Diagnostics before running another action.');await trace?.startAction?.({packageKey:st.packageKey,actionType:st.actionType,targetDate:st.targetDate,command:'commit-schedule'});await trace?.checkpoint?.('trace_user_command','User invoked COMMIT ONE SCHEDULE SAVE.');return api.commitPrepared()}if(st.actionType==='overtime_signup'&&st.stage==='ot_preview_ready'){if(st.testOnly===true)throw new Error('This OT preview is test-only. Clear the local action state from Tools / Diagnostics before running another action.');await trace?.startAction?.({packageKey:st.packageKey,actionType:st.actionType,targetDate:st.targetDate,command:'commit-ot'});await trace?.checkpoint?.('trace_user_command','User invoked COMMIT ONE OT SIGNUP.');return api.commitOtPrepared()}await trace?.startAction?.({command:'run-next-action'});await trace?.checkpoint?.('trace_user_command','User invoked RUN NEXT ACTION before Scout queried the Rebel Command worklist.');try{const list=await api.worklist(),all=Array.isArray(list)?list:[],recover=all.filter(x=>x.stage==='reread_verification'||x.status==='writing').sort((a,b)=>String(a.targetDate||'').localeCompare(String(b.targetDate||''))),isNonWritable=x=>(api.nonWritablePackage||(()=>false))(x),writable=all.filter(x=>!isNonWritable(x)),pool=recover.length?recover:(writable.length?writable:all),pkg=pool.sort((a,b)=>String(a.targetDate||'').localeCompare(String(b.targetDate||'')))[0];if(!pkg)throw new Error('No approved/queued Rebel Command action is waiting.');await trace?.startAction?.({packageKey:pkg.packageKey,actionType:pkg.actionType,targetDate:pkg.targetDate,command:'package-selected'});await trace?.checkpoint?.('trace_package_selected','Scout selected the Rebel Command action package.',{package:{packageKey:pkg.packageKey,actionType:pkg.actionType,targetDate:pkg.targetDate,status:pkg.status,stage:pkg.stage}});if(pkg.actionType==='schedule')return api.startScheduleInput();if(pkg.actionType==='overtime_signup')return api.startOtInput();throw new Error(`Unsupported Rebel Command action type: ${clean(pkg.actionType||'unknown')}.`)}catch(e){await trace?.checkpoint?.('trace_action_command_error','RUN NEXT ACTION failed before or during package dispatch.',{error:{message:clean(e?.message||e)}});await trace?.stop?.('command_error');throw e}}
 function style(){if(document.getElementById(STYLE_ID))return;const s=document.createElement('style');s.id=STYLE_ID;s.textContent=`#${ROOT_ID}{position:fixed;right:16px;bottom:16px;z-index:2147483647;font-family:Arial,sans-serif;color:#243746}#${ROOT_ID} *{box-sizing:border-box}#${ROOT_ID} .orb{width:54px;height:54px;border:2px solid #1b5a7a;border-radius:50%;background:#fff;color:#153e5c;box-shadow:0 5px 18px rgba(13,50,72,.28);cursor:pointer;padding:0;margin:0;display:flex;align-items:center;justify-content:center;}#${ROOT_ID} .orb.header-orb{width:38px;height:38px;min-width:38px;border-color:rgba(255,255,255,.7);box-shadow:none}#${ROOT_ID} .orb.header-orb img{width:30px!important;height:30px!important;}#${ROOT_ID} .p{width:390px;max-width:calc(100vw - 24px);margin-bottom:8px;background:#f6f8f9;border:1px solid #cbd8df;border-radius:11px;box-shadow:0 10px 30px #0005;overflow:hidden}#${ROOT_ID} .h{background:#173e63;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;gap:10px}#${ROOT_ID} .b{padding:12px}#${ROOT_ID} button{cursor:pointer}#${ROOT_ID} .a{width:100%;min-height:42px;margin-top:8px;border:1px solid #173e63;border-radius:8px;background:#173e63;color:#fff;font-weight:800}#${ROOT_ID} .a.commit{background:#177245;border-color:#177245}#${ROOT_ID} .s{min-height:34px;border:1px solid #cbd8df;border-radius:8px;background:#fff;color:#29495a;font-weight:700;padding:7px}#${ROOT_ID} .grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}#${ROOT_ID} .m{margin-top:8px;padding:8px;border:1px solid #dce5ea;border-radius:8px;background:#fff;font-size:11px;line-height:1.4;max-height:120px;overflow:auto}#${ROOT_ID} .ok{border-color:#a7d9bd;background:#f0fbf5;color:#216340}#${ROOT_ID} .err{border-color:#efb2b2;background:#fff4f4;color:#8b2c2c}#${ROOT_ID} .meta{font-size:10px;color:#637987;line-height:1.35;margin-bottom:5px}`;document.documentElement.appendChild(s)}
 function render(){style();let r=document.getElementById(ROOT_ID);if(!r){r=document.createElement('div');r.id=ROOT_ID;document.documentElement.appendChild(r)}r.replaceChildren();const q=queue();if(state.open){const p=document.createElement('div');p.className='p';p.innerHTML=`<div class="h"><div><b>REBEL SCOUT</b><div style="font-size:10px;opacity:.75">v${VERSION} Â· read-only CrewSense collector</div></div><button id="rs-close" class="orb header-orb" type="button" title="Minimize Rebel Scout" aria-label="Minimize Rebel Scout">${REBEL_SYMBOL_HTML}</button></div><div class="b"><div class="meta">Connection: <b>${core.paired()?'paired':'needed'}</b> Â· Page: <b>${isListView()?'Staffing ListView':isRankingPage()?'OT Rankings':'CrewSense'}</b>${actualVisibleDate()?` Â· Date: <b>${esc(actualVisibleDate())}</b>`:''}</div><button id="rs-sync" class="a" ${state.busy?'disabled':''}>${state.busy?'CHECKING RC CONNECTIONâ€¦':q.active?`RESUME SYNC Â· ${Math.min((q.index||0)+1,q.items?.length||0)}/${q.items?.length||0}`:'SYNC REBEL COMMAND'}</button>${q.active?'<button id="rs-stop" class="a" style="background:#fff;color:#173e63">STOP SYNC</button>':''}<button id="rs-watch" class="s" style="width:100%;margin-top:7px" type="button">${shiftWatchEnabled()?'STOP DAILY REVIEW':'DAILY STAFFING REVIEW (THIS TAB)'}</button><button id="rs-report" class="s" style="width:100%;margin-top:8px">IMPORT STAFFING REPORT CSV</button><details style="margin-top:8px"><summary class="meta" style="cursor:pointer;font-weight:700">DIAGNOSTICS / CONNECTION</summary><div style="margin-top:6px"><div class="grid"><button id="rs-staff" class="s" ${!isListView()||state.busy?'disabled':''}>CAPTURE STAFFING</button><button id="rs-ot" class="s" ${!isRankingPage()||state.busy?'disabled':''}>CAPTURE OT RANKING</button></div><button id="rs-connect" class="s" style="width:100%;margin-top:6px">CONNECTION</button><button id="rs-update" class="s" style="width:100%;margin-top:6px">CHECK FOR UPDATE</button><a id="rs-install" class="s" href="${esc(core.managedUpdateUrl)}" target="_blank" rel="noopener noreferrer" style="display:block;width:100%;margin-top:6px;text-align:center;text-decoration:none">INSTALL / UPDATE MANUALLY</a></div></details><div class="m ${state.kind==='success'?'ok':state.kind==='error'?'err':''}">${esc(state.message)}${q.active&&q.items?.[q.index]?`<br><b>Current:</b> ${esc(q.items[q.index].type)} Â· ${esc(q.items[q.index].workDate)}`:''}</div><div class="meta" style="margin-top:8px">Read-only collector. Scout gathers staffing and overtime information for Rebel Command. CrewSense editing is disabled in this build.</div></div>`;r.appendChild(p);p.querySelector('#rs-close').onclick=()=>{state.open=false;set('rebelScoutExpandedV1',false);render()};p.querySelector('#rs-sync').onclick=()=>q.active?runQueue():startSync();p.querySelector('#rs-report').disabled=state.busy||q.active;p.querySelector('#rs-report').onclick=chooseStaffingReport;p.querySelector('#rs-stop')?.addEventListener('click',stopSync);p.querySelector('#rs-watch').onclick=()=>shiftWatchEnabled()?stopShiftWatch():startShiftWatch();p.querySelector('#rs-staff').onclick=captureCurrentStaffing;p.querySelector('#rs-ot').onclick=captureCurrentOT;p.querySelector('#rs-connect').onclick=async()=>{try{await core.configure();saveStatus('Connection configuration complete.','success')}catch(e){saveStatus(`Connection failed: ${clean(e?.message||e)}`,'error')}};p.querySelector('#rs-update').onclick=checkForScoutUpdate}else{const orb=document.createElement('button');orb.className='orb';orb.type='button';orb.innerHTML=REBEL_SYMBOL_HTML;orb.title='Open Rebel Scout';orb.setAttribute('aria-label','Open Rebel Scout');orb.onclick=()=>{state.open=true;set('rebelScoutExpandedV1',true);render()};r.appendChild(orb)}}
