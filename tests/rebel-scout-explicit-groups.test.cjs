@@ -46,7 +46,7 @@ test('regular candidate remains identifiable independently of missing group usin
 });
 test('diagnostic request is limited to one per six hours and never contains original rows',async()=>{
  let last=0;const posts=[];
- Object.assign(context,{GM_getValue:()=>last,GM_setValue:(_,x)=>last=x,VERSION:'1.1.55',document:div(head('E501')),location:{pathname:'/Application/ControlPanel/ListView/'},window:{MVCI_REBEL_SCOUT_CORE:{post:async body=>posts.push(body)}}});
+ Object.assign(context,{GM_getValue:()=>last,GM_setValue:(_,x)=>last=x,VERSION:'1.1.56',document:div(head('E501')),location:{pathname:'/Application/ControlPanel/ListView/'},window:{MVCI_REBEL_SCOUT_CORE:{post:async body=>posts.push(body)}}});
  const rows=[{assignmentGroup:'Engine 501',personName:'Sensitive Person',rawText:'Sensitive Person S Salary Step [1010] 07:00 - 07:00 24 hrs',lengthHours:24}];
  await report('2027-01-13',rows);await report('2027-01-14',rows);
  assert.equal(posts.length,1);assert.equal(posts[0].scoutDiagnostic.stage,'staffing_group_witness');
