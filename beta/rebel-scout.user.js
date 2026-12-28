@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rebel Scout
 // @namespace    mission-vector-check-it-rebel-scout
-// @version      1.1.56
+// @version      1.1.57
 // @updateURL    https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @downloadURL  https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @description  Read-only CrewSense staffing and overtime collector for Mission Vector Check It.
@@ -24,7 +24,7 @@
 (function(){
 'use strict';
 if (window.top !== window.self || window.MVCI_REBEL_SCOUT_CORE) return;
-const VERSION='1.1.56';
+const VERSION='1.1.57';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='rebelScoutPairingV1';
 const LEGACY_PAIR_KEYS=['vectorStaffingCollectorPairing_v1','vectorOvertimeCollectorPairing_v1'];
@@ -45,7 +45,7 @@ migrateLegacy();
 /* --- Staffing collector: consolidated from verified vector-staffing-bridge 0.29.0 --- */
 (function(){
 'use strict';
-const VERSION='1.1.56';
+const VERSION='1.1.57';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='vectorStaffingCollectorPairing_v1';
 const STABLE_MS=900;
@@ -227,13 +227,13 @@ function regularCensusRows(rows,date){
 // A reciprocal Salary/Sub pair is a single trade bookkeeping relationship.
 // Keep the Salary row unassigned and the Sub row exactly as rendered; only
 // waive the missing-group completeness blocker when the pair is unambiguous.
-// Pending/ambiguous/ordinary unassigned salary records still fail closed.
+// Pending reciprocal trades occupy the same position; only unmatched/ambiguous rows fail closed.
 function censusUnresolvedRegularRows(rows,date){
   const ungrouped=regularCensusRows(rows,date).filter(r=>!explicitGroupLabel(r.assignmentGroup));
   const nameToken=/^[\p{L}][\p{L}'’.-]*$/u;
   function tradeEvidence(r,kind){
     const raw=clean(r.rawText);
-    if(/\b(?:pending|cancelled|canceled|denied|rejected|requested|unapproved|proposed)\b/i.test(raw))return null;
+    if(/\b(?:cancelled|canceled|denied|rejected)\b/i.test(raw))return null;
     if(Number(r.lengthHours)!==expectedRegularHours(date))return null;
     const m=raw.match(kind==='salary'
       ? /^(.+?)\s+S\s+Salary Step\s*\[1010\]\s+(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s+(\d+)\s*hrs?$/i
@@ -243,7 +243,7 @@ function censusUnresolvedRegularRows(rows,date){
     if(prefix.endsWith(' -'))prefix=prefix.slice(0,-2);
     else if(duty&&prefix.toLowerCase().endsWith(' '+duty.toLowerCase()))prefix=prefix.slice(0,-duty.length-1);
     else return null;
-    const names=prefix.toLowerCase().split(/\s+/);
+    const names=prefix.replace(/\s+pending$/i,'').toLowerCase().split(/\s+/);
     // Observed source format: exactly two distinct two-token names. Avoid
     // guessing where a longer person's name ends or stripping unknown badges.
     if(names.length!==4||!names.every(n=>nameToken.test(n)))return null;
@@ -327,7 +327,7 @@ async function independentlyVerifyStableRoster(workDate,first){
     domDisplayedDate()===workDate && first.rows.length===second.rows.length &&
     censusFingerprint(second.rows)===fingerprint;
 }
-async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regularRows=regularCensusRows(rows,before),regular=regularRows.length,rawRegularWithoutGroup=regularRows.filter(r=>!explicitGroupLabel(r.assignmentGroup)).length,regularWithoutGroup=censusUnresolvedRegularRows(rows,before).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),full=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS&&regularWithoutGroup===0,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,regularRowsWithoutGroup:rawRegularWithoutGroup,unresolvedRegularRowsWithoutGroup:regularWithoutGroup,reciprocalTradeRows:rawRegularWithoutGroup-regularWithoutGroup,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);state.status=full&&body?.staffing?.quality==='good'?'sent-good':'sent-partial';state.lastCapture={date:before,rows:rows.length,regular,regularWithoutGroup,groups,full,quality:body?.staffing?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};void reportGroupEvidence(before,rows);return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
+async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regularRows=regularCensusRows(rows,before),regular=regularRows.length,rawRegularWithoutGroup=regularRows.filter(r=>!explicitGroupLabel(r.assignmentGroup)).length,regularWithoutGroup=censusUnresolvedRegularRows(rows,before).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),full=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS&&regularWithoutGroup===0,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,regularRowsWithoutGroup:rawRegularWithoutGroup,unresolvedRegularRowsWithoutGroup:regularWithoutGroup,reciprocalTradeRows:rawRegularWithoutGroup-regularWithoutGroup,signupEmptyExplicit:result.signupEmptyExplicit===true,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);state.status=full&&body?.staffing?.quality==='good'?'sent-good':'sent-partial';state.lastCapture={date:before,rows:rows.length,regular,regularWithoutGroup,groups,full,quality:body?.staffing?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};void reportGroupEvidence(before,rows);return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
 function scrapeNow(options={}){if(state.currentPromise)return state.currentPromise;state.currentPromise=performScrape(options);return state.currentPromise}
 function status(){return{paired:paired(),running:state.running,status:state.status,lastCapture:state.lastCapture,lastError:state.lastError,renderedDate:domDisplayedDate(),version:VERSION}}
 function mutationRelevant(m){const target=m.target?.nodeType===1?m.target:m.target?.parentElement;if(target&&ownElement(target))return false;if(m.type==='childList'){const nodes=[...m.addedNodes,...m.removedNodes];if(nodes.length&&nodes.every(n=>{const el=n.nodeType===1?n:n.parentElement;return el?ownElement(el):false}))return false}return true}
@@ -371,7 +371,7 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
 
   if (window.MVCI_REBEL_SCOUT_OT) return;
 
-  const VERSION = '1.1.56';
+  const VERSION = '1.1.57';
   const ENDPOINT = 'https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
   const PAIR_KEY = 'vectorOvertimeCollectorPairing_v1';
   const SHARED_PAIR_KEY = 'vectorStaffingCollectorPairing_v1';
@@ -650,7 +650,7 @@ GM_deleteValue('rebelScoutActionInputV1');
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT_ACTIONS)return;
-const VERSION='1.1.56';
+const VERSION='1.1.57';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 const STATE_KEY='rebelScoutActionInputV1';
 const SYNC_KEY='rebelScoutSyncQueueV1';
@@ -1006,7 +1006,7 @@ window.MVCI_REBEL_SCOUT_ACTIONS=Object.freeze({
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT)return;
-const VERSION='1.1.56';
+const VERSION='1.1.57';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 function compareScoutVersions(a,b){
  const digits=v=>String(v||'').split('.').map(x=>Number(x)||0);
