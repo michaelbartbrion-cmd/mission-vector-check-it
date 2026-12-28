@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Vector Rebel
 // @namespace    mission-vector-check-it-vector-rebel
-// @version      3.2.92
+// @version      3.2.93
 // @updateURL    https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/vector-rebel.user.js
 // @downloadURL  https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/vector-rebel.user.js
 // @homepageURL  https://github.com/michaelbartbrion-cmd/mission-vector-check-it
@@ -42,7 +42,7 @@
     // STORAGE / CONSTANTS
     // ============================================================
 
-    const VERSION = '3.2.92';
+    const VERSION = '3.2.93';
     // Shared, bounded async delay for bulk issue review and Captain cancellation.
     function wait(ms){return new Promise(resolve=>setTimeout(resolve,Math.max(0,Number(ms)||0)));}
     const PANEL_ID = 'vector-ppe-helper-v23';
@@ -3802,6 +3802,12 @@ Usage telemetry reports the configured My Tour PPE profile name, version, featur
         }));
     }
 
+    // Native signature event failures must stop this attempt immediately.
+    // Do not keep drawing, confirm, or submit a draft after a native error.
+    let signatureReplayFault = '';
+    function assertSignatureReplayHealthy() {
+        if (signatureReplayFault) throw new Error('Native signature input failed; leave draft open for manual review. No confirm or submit attempted.');
+    }
     async function replayStroke(canvas, stroke) {
         const r = canvas.getBoundingClientRect();
         const pts = stroke.map(p => ({
@@ -3811,17 +3817,23 @@ Usage telemetry reports the configured My Tour PPE profile name, version, featur
         if (!pts.length) return;
 
         dispatchPointer(canvas, 'pointerdown', pts[0].x, pts[0].y, true);
+        assertSignatureReplayHealthy();
         dispatchMouse(canvas, 'mousedown', pts[0].x, pts[0].y, true);
+        assertSignatureReplayHealthy();
 
         for (let i = 1; i < pts.length; i++) {
             dispatchPointer(canvas, 'pointermove', pts[i].x, pts[i].y, true);
+        assertSignatureReplayHealthy();
             dispatchMouse(canvas, 'mousemove', pts[i].x, pts[i].y, true);
+        assertSignatureReplayHealthy();
             await sleep(3);
         }
 
         const last = pts[pts.length - 1];
         dispatchPointer(canvas, 'pointerup', last.x, last.y, false);
+        assertSignatureReplayHealthy();
         dispatchMouse(canvas, 'mouseup', last.x, last.y, false);
+        assertSignatureReplayHealthy();
         await sleep(40);
     }
 
@@ -3846,14 +3858,24 @@ Usage telemetry reports the configured My Tour PPE profile name, version, featur
         await bringIntoView(canvas, 450);
         await sleep(250);
 
-        for (const stroke of variant.strokes) {
-            await replayStroke(canvas, stroke);
+        signatureReplayFault = '';
+        const onSignatureError = () => { signatureReplayFault = 'native event error'; };
+        window.addEventListener('error', onSignatureError, true);
+        try {
+            for (const stroke of variant.strokes) {
+                await replayStroke(canvas, stroke);
+                assertSignatureReplayHealthy();
+            }
+            await sleep(1200);
+            assertSignatureReplayHealthy();
+            const confirmButton = await waitFor(() => enabledButton('CONFIRM'), 5000);
+            await bringIntoView(confirmButton, 350);
+            assertSignatureReplayHealthy();
+            confirmButton.click();
+            assertSignatureReplayHealthy();
+        } finally {
+            window.removeEventListener('error', onSignatureError, true);
         }
-
-        await sleep(1200);
-        const confirmButton = await waitFor(() => enabledButton('CONFIRM'), 5000);
-        await bringIntoView(confirmButton, 350);
-        confirmButton.click();
 
         await waitFor(() => {
             const canvasOpen = [...document.querySelectorAll('canvas')].some(visible);
