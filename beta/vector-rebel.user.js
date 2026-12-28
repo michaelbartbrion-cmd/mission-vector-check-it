@@ -3806,7 +3806,7 @@ Usage telemetry reports the configured My Tour PPE profile name, version, featur
     // Do not keep drawing, confirm, or submit a draft after a native error.
     let signatureReplayFault = '';
     function assertSignatureReplayHealthy() {
-        if (signatureReplayFault) throw new Error('Native signature input failed; leave draft open for manual review. No confirm or submit attempted.');
+        if (signatureReplayFault) throw new Error('Native signature input failed; leave draft open for manual review. Do not submit; verify whether signature confirmation was attempted.');
     }
     async function replayStroke(canvas, stroke) {
         const r = canvas.getBoundingClientRect();
@@ -3873,10 +3873,6 @@ Usage telemetry reports the configured My Tour PPE profile name, version, featur
             assertSignatureReplayHealthy();
             confirmButton.click();
             assertSignatureReplayHealthy();
-        } finally {
-            window.removeEventListener('error', onSignatureError, true);
-        }
-
         await waitFor(() => {
             const canvasOpen = [...document.querySelectorAll('canvas')].some(visible);
             return !canvasOpen && !exactButton('CONFIRM');
@@ -3891,8 +3887,12 @@ Usage telemetry reports the configured My Tour PPE profile name, version, featur
         // Proven settle delay before main Submit. Advance rotation only after
         // replay + CONFIRM succeeded, so a failed signature attempt does not skip a variant.
         await sleep(1800);
+        assertSignatureReplayHealthy();
         advanceSignatureCursor(index, total);
         return { label: variant.label || `Signature ${index + 1}`, index, total };
+        } finally {
+            window.removeEventListener('error', onSignatureError, true);
+        }
     }
 
     // ============================================================
