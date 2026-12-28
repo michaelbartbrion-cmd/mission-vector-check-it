@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rebel Scout
 // @namespace    mission-vector-check-it-rebel-scout
-// @version      1.1.54
+// @version      1.1.55
 // @updateURL    https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @downloadURL  https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @description  Read-only CrewSense staffing and overtime collector for Mission Vector Check It.
@@ -24,7 +24,7 @@
 (function(){
 'use strict';
 if (window.top !== window.self || window.MVCI_REBEL_SCOUT_CORE) return;
-const VERSION='1.1.54';
+const VERSION='1.1.55';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='rebelScoutPairingV1';
 const LEGACY_PAIR_KEYS=['vectorStaffingCollectorPairing_v1','vectorOvertimeCollectorPairing_v1'];
@@ -45,7 +45,7 @@ migrateLegacy();
 /* --- Staffing collector: consolidated from verified vector-staffing-bridge 0.29.0 --- */
 (function(){
 'use strict';
-const VERSION='1.1.54';
+const VERSION='1.1.55';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='vectorStaffingCollectorPairing_v1';
 const STABLE_MS=900;
@@ -102,14 +102,30 @@ function candidateElements(root=document){const pool=[...root.querySelectorAll('
 // spaced labels and compact/abbreviated headers, but never guess a unit.
 const GROUP_RE=/^(Engine|Truck|Medic|Quint|Rescue|Battalion(?: Chief)?|Brush|Squad|Tower|Ladder|Ambulance|Station|BC|BR|SQ|TW|AMB|ST|E|T|M|Q|R|L)\s*[-#]?\s*(\d{1,4})(?:\s*\(\d+\))?$/i;
 const GROUP_NAMES={engine:'Engine',e:'Engine',truck:'Truck',t:'Truck',medic:'Medic',m:'Medic',quint:'Quint',q:'Quint',rescue:'Rescue',r:'Rescue',battalion:'Battalion','battalion chief':'Battalion',bc:'Battalion',brush:'Brush',br:'Brush',squad:'Squad',sq:'Squad',tower:'Tower',tw:'Tower',ladder:'Ladder',l:'Ladder',ambulance:'Ambulance',amb:'Ambulance',station:'Station',st:'Station'};
-function explicitGroupLabel(value){
+// Dec 27 live Scout diagnostic showed e.g. "Engine 501 Battalion 1 3 / 3",
+// "Battalion 501 Battalion 1 2 / 1", and "Overtime Sign Up Battalion
+// 1Battalion 2 1 / 10". Match the entire witnessed header, not a unit name
+// anywhere in a personnel row. The current count/target are not staffing
+// totals and are never substituted for census rows.
+function listViewGroupHeading(value){
   const t=clean(value);
-  if(/^(?:overtime|ot)\s*sign[-\s]*up(?:s)?(?:\s*\(\d+\))?$/i.test(t))return 'Overtime Sign-Up';
-  const m=t.match(GROUP_RE);
+  const m=t.match(/^(.+?)\s+((?:Battalion\s*\d{1,2}\s*){1,4})\s+(\d{1,3})\s*\/\s*(\d{1,3})$/i);
+  return m?{prefix:clean(m[1]),count:Number(m[3]),target:Number(m[4])}:null;
+}
+function explicitGroupLabel(value){
+  const t=clean(value),heading=listViewGroupHeading(t),label=heading?heading.prefix:t;
+  if(/^(?:overtime|ot)\s*sign[-\s]*up(?:s)?(?:\s*\(\d+\))?$/i.test(label))return 'Overtime Sign-Up';
+  const m=label.match(GROUP_RE);
   return m?GROUP_NAMES[m[1].toLowerCase()]+' '+m[2]:'';
+}
+function explicitEmptySignupHeading(value){
+  const t=clean(value),heading=listViewGroupHeading(t);
+  return explicitGroupLabel(t)==='Overtime Sign-Up'&&
+    (heading?heading.count===0:/^(?:overtime|ot)\s*sign[-\s]*up(?:s)?\s*\(0\)$/i.test(t));
 }
 const HEADER_SELECTOR='h1,h2,h3,h4,h5,h6,th,caption,legend,summary,[role="heading"],[role="rowheader"],[role="columnheader"],[class*="header" i],[class*="heading" i],[class*="title" i],[class*="group-name" i],[class*="resource-name" i]';
 const GROUP_WRAPPER_SELECTOR='[role="group"],[role="region"],fieldset';
+const SECTION_HEADER_SELECTOR='h1,h2,h3,th,caption,legend,summary,[role="rowheader"],[role="columnheader"],[class*="group-name" i],[class*="resource-name" i],[class*="group-heading" i],[class*="group-header" i]';
 function visibleText(el){return clean(typeof el.innerText==='string'?el.innerText:el.textContent)}
 function groupHeadingEvidence(el){
   if(!el||ownElement(el)||!rendered(el))return{label:'',boundary:false};
@@ -118,15 +134,48 @@ function groupHeadingEvidence(el){
   const headings=[...el.querySelectorAll(HEADER_SELECTOR)].filter(x=>!ownElement(x)&&rendered(x));
   const labels=new Set(headings.map(x=>explicitGroupLabel(visibleText(x))).filter(Boolean));
   const boundary=el.matches(HEADER_SELECTOR)||el.matches(GROUP_WRAPPER_SELECTOR)||headings.length>0;
-  // A previous wrapper containing ANY group/section heading and a schedule
-  // row is another section, even when its heading is not recognized. Do not
-  // leak the label of a preceding unit through this boundary.
-  if(looksLikeScheduleRow(t))return{label:'',boundary};
+  // Live diagnostics show H3 group headers and many H4 employee-card
+  // headings. A previous ordinary employee row (one time range, optional
+  // person H4) is not a group boundary. A prior section with an H3,
+  // explicit group/count heading, or multiple schedule rows IS a boundary.
+  // Never carry a different section's label forward to the next group.
+  if(looksLikeScheduleRow(t)){
+    const hasSectionHeading=headings.some(x=>x.matches(SECTION_HEADER_SELECTOR)||!!explicitGroupLabel(visibleText(x))||!!listViewGroupHeading(visibleText(x)));
+    const timeRanges=(t.match(/\b\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}\b/g)||[]).length;
+    return{label:'',boundary:hasSectionHeading||el.matches(GROUP_WRAPPER_SELECTOR)||timeRanges>1};
+  }
   if(labels.size===1)return{label:[...labels][0],boundary:true};
   if(labels.size>1)return{label:'',boundary:true};
   return{label:'',boundary};
 }
+// A current ListView group is also provable by its containing section:
+// the nearest ancestor with exactly one visible H3 must contain the row
+// AFTER that explicit battalion/count header. This handles employee cards
+// whose nested headings or multiple time ranges make preceding-sibling
+// scanning ambiguous. Never take a header from a multi-group ancestor.
+function enclosingListViewGroup(el){
+  for(let n=el?.parentElement,depth=0;n&&depth<9;n=n.parentElement,depth++){
+    if(ownElement(n))continue;
+    if(rendered(n)&&n.matches(GROUP_WRAPPER_SELECTOR)){
+      const named=clean(n.getAttribute('aria-label'));
+      if(named&&!explicitGroupLabel(named))return '';
+    }
+    const headings=[...n.querySelectorAll('h3')].filter(h=>rendered(h)&&!ownElement(h));
+    if(!headings.length)continue;
+    if(headings.length!==1)return '';
+    const heading=headings[0],t=visibleText(heading);
+    if(!listViewGroupHeading(t))return '';
+    const label=explicitGroupLabel(t);
+    if(!label||heading.contains?.(el)||typeof heading.compareDocumentPosition!=='function')return '';
+    // DOM DOCUMENT_POSITION_FOLLOWING (=4) requires the row to follow
+    // this heading within its actual containing section.
+    return (heading.compareDocumentPosition(el)&4)!==0?label:'';
+  }
+  return '';
+}
 function groupFor(el){
+  const enclosed=enclosingListViewGroup(el);
+  if(enclosed)return enclosed;
   let n=el;
   for(let d=0;n&&d<10;d++,n=n.parentElement){
     if(ownElement(n))continue;
@@ -176,7 +225,7 @@ function regularCensusRows(rows,date){
   return rows.filter(r=>/Salary Step\s*\[1010\]/i.test(r.scheduleType||r.rawText)&&Number(r.lengthHours)===expectedRegularHours(date)&&!/Sub\s*\[1010\]|Additional Time|Overtime|OT Sign|Force Hire|Backfill|Disaster Relief|Trade|Swap|Vacation|Sick|Leave|Time Off/i.test(r.rawText));
 }
 async function reportGroupEvidence(date,rows){
-  const guardKey='rebelScoutGroupDiagnosticV1',now=Date.now(),last=Number(GM_getValue(guardKey,0))||0;
+  const guardKey='rebelScoutGroupDiagnosticV2:'+VERSION,now=Date.now(),last=Number(GM_getValue(guardKey,0))||0;
   if(now-last<6*60*60*1000)return;
   // Throttle before attempting the network request, even if delivery fails.
   GM_setValue(guardKey,now);
@@ -201,7 +250,7 @@ function findScroller(el){let n=el?.parentElement||null;for(let d=0;n&&d<12;d++,
 function merge(target,items){for(const item of items){const r=makeRow(item);if(!r.personName||!r.rawText)continue;const k=`${r.assignmentGroup}|${r.rawText}`;if(!target.has(k))target.set(k,r)}}
 function observedEmptySignupHeader(root=document){
   return [...root.querySelectorAll(HEADER_SELECTOR+','+GROUP_WRAPPER_SELECTOR)].some(el=>
-    !ownElement(el)&&rendered(el)&&/^(?:overtime|ot)\s*sign[-\s]*up(?:s)?\s*\(0\)$/i.test(visibleText(el)));
+    !ownElement(el)&&rendered(el)&&explicitEmptySignupHeading(visibleText(el)));
 }
 async function sweep(){
   const found=new Map(),initial=candidateElements();
@@ -240,7 +289,7 @@ async function independentlyVerifyStableRoster(workDate,first){
     domDisplayedDate()===workDate && first.rows.length===second.rows.length &&
     censusFingerprint(second.rows)===fingerprint;
 }
-async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regularRows=regularCensusRows(rows,before),regular=regularRows.length,regularWithoutGroup=regularRows.filter(r=>!explicitGroupLabel(r.assignmentGroup)).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),full=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS&&regularWithoutGroup===0,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,regularRowsWithoutGroup:regularWithoutGroup,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);state.status=full&&body?.staffing?.quality==='good'?'sent-good':'sent-partial';state.lastCapture={date:before,rows:rows.length,regular,regularWithoutGroup,groups,full,quality:body?.staffing?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};if(!full||state.lastCapture.quality!=='good')void reportGroupEvidence(before,rows);return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
+async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regularRows=regularCensusRows(rows,before),regular=regularRows.length,regularWithoutGroup=regularRows.filter(r=>!explicitGroupLabel(r.assignmentGroup)).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),full=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS&&regularWithoutGroup===0,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,regularRowsWithoutGroup:regularWithoutGroup,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);state.status=full&&body?.staffing?.quality==='good'?'sent-good':'sent-partial';state.lastCapture={date:before,rows:rows.length,regular,regularWithoutGroup,groups,full,quality:body?.staffing?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};void reportGroupEvidence(before,rows);return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
 function scrapeNow(options={}){if(state.currentPromise)return state.currentPromise;state.currentPromise=performScrape(options);return state.currentPromise}
 function status(){return{paired:paired(),running:state.running,status:state.status,lastCapture:state.lastCapture,lastError:state.lastError,renderedDate:domDisplayedDate(),version:VERSION}}
 function mutationRelevant(m){const target=m.target?.nodeType===1?m.target:m.target?.parentElement;if(target&&ownElement(target))return false;if(m.type==='childList'){const nodes=[...m.addedNodes,...m.removedNodes];if(nodes.length&&nodes.every(n=>{const el=n.nodeType===1?n:n.parentElement;return el?ownElement(el):false}))return false}return true}
@@ -284,7 +333,7 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
 
   if (window.MVCI_REBEL_SCOUT_OT) return;
 
-  const VERSION = '1.1.54';
+  const VERSION = '1.1.55';
   const ENDPOINT = 'https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
   const PAIR_KEY = 'vectorOvertimeCollectorPairing_v1';
   const SHARED_PAIR_KEY = 'vectorStaffingCollectorPairing_v1';
@@ -563,7 +612,7 @@ GM_deleteValue('rebelScoutActionInputV1');
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT_ACTIONS)return;
-const VERSION='1.1.54';
+const VERSION='1.1.55';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 const STATE_KEY='rebelScoutActionInputV1';
 const SYNC_KEY='rebelScoutSyncQueueV1';
@@ -919,7 +968,7 @@ window.MVCI_REBEL_SCOUT_ACTIONS=Object.freeze({
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT)return;
-const VERSION='1.1.54';
+const VERSION='1.1.55';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 function compareScoutVersions(a,b){
  const digits=v=>String(v||'').split('.').map(x=>Number(x)||0);
