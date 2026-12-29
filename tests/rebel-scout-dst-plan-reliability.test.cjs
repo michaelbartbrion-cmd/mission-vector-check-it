@@ -28,8 +28,8 @@ test('Staffing census counts the locally correct hours while retaining all other
   assert.match(scrape,/regularWithoutGroup===0/);
   assert.match(scrape,/regular>=MIN_REGULAR/);
   assert.match(scrape,/groups>=MIN_GROUPS/);
-  assert.match(scrape,/full=\(stableBefore&&stableAfter\|\|independentlyStable\)&&noLoading&&result\.scrollSweepComplete/);
-  assert.match(scrape,/body\?\.staffing\?\.quality==='good'/);
+  assert.match(scrape,/stableSweep=\(stableBefore&&stableAfter\|\|independentlyStable\)&&noLoading&&result\.scrollSweepComplete/);
+  assert.match(scrape,/accepted&&full&&receipt\.quality==='good'/);
 });
 const retrySource=extract("async function syncPlan(mode='normal'){",'const REPORT_COLUMNS=');
 function setup(responses){

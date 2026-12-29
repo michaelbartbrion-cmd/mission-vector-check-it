@@ -5,7 +5,7 @@ const src=fs.readFileSync(path.join(__dirname,'../beta/rebel-scout.user.js'),'ut
 const line=src.split(/\r?\n/).find(s=>s.startsWith("async function startSync(mode='normal'){"));
 assert.ok(line,'Scout sync function present');
 const start=new Function('core','ownLock','queue','state','set','saveStatus','render','syncPlanReliable',
- 'mergeNewNeeded','saveQueue','releaseLock','runQueue','clean','recordDailyReview','currentOperationalDate',line+'\nreturn startSync;');
+ 'mergeNewNeeded','saveQueue','releaseLock','runQueue','clean','recordDailyReview','currentOperationalDate','staffingReviewSummary',line+'\nreturn startSync;');
 function env({paired=true,active=false,plan={config:{legacyMaxDatesPerSession:18},worklist:[]}}={}){
  const state={open:false,busy:false,message:'Ready',kind:'info'},writes=[],messages=[],runCalls=[];
  let resolvePlan=()=>{},nextPlan=Promise.resolve(plan);
@@ -13,7 +13,7 @@ function env({paired=true,active=false,plan={config:{legacyMaxDatesPerSession:18
  const startFn=start(core,()=>true,()=>current,state,(k,v)=>writes.push([k,v]),
   (m,k)=>{state.message=m;messages.push([m,k])},()=>{},()=>nextPlan,
   ()=>{},()=>{},()=>{},()=>runCalls.push('run'),x=>String(x),
-  ()=>{},()=> '2026-11-21');
+  ()=>{},()=> '2026-11-21',()=> '');
  return {state,writes,messages,runCalls,startFn,holdPlan(){
    nextPlan=new Promise(resolve=>{resolvePlan=resolve});return data=>resolvePlan(data);
  }};
