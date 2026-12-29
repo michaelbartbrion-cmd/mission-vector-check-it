@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Rebel Scout
 // @namespace    mission-vector-check-it-rebel-scout
-// @version      1.1.57
+// @version      1.1.58
 // @updateURL    https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @downloadURL  https://raw.githubusercontent.com/michaelbartbrion-cmd/mission-vector-check-it/main/beta/rebel-scout.user.js
 // @description  Read-only CrewSense staffing and overtime collector for Mission Vector Check It.
@@ -24,7 +24,7 @@
 (function(){
 'use strict';
 if (window.top !== window.self || window.MVCI_REBEL_SCOUT_CORE) return;
-const VERSION='1.1.57';
+const VERSION='1.1.58';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='rebelScoutPairingV1';
 const LEGACY_PAIR_KEYS=['vectorStaffingCollectorPairing_v1','vectorOvertimeCollectorPairing_v1'];
@@ -45,7 +45,7 @@ migrateLegacy();
 /* --- Staffing collector: consolidated from verified vector-staffing-bridge 0.29.0 --- */
 (function(){
 'use strict';
-const VERSION='1.1.57';
+const VERSION='1.1.58';
 const ENDPOINT='https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
 const PAIR_KEY='vectorStaffingCollectorPairing_v1';
 const STABLE_MS=900;
@@ -327,7 +327,15 @@ async function independentlyVerifyStableRoster(workDate,first){
     domDisplayedDate()===workDate && first.rows.length===second.rows.length &&
     censusFingerprint(second.rows)===fingerprint;
 }
-async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regularRows=regularCensusRows(rows,before),regular=regularRows.length,rawRegularWithoutGroup=regularRows.filter(r=>!explicitGroupLabel(r.assignmentGroup)).length,regularWithoutGroup=censusUnresolvedRegularRows(rows,before).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),full=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS&&regularWithoutGroup===0,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,regularRowsWithoutGroup:rawRegularWithoutGroup,unresolvedRegularRowsWithoutGroup:regularWithoutGroup,reciprocalTradeRows:rawRegularWithoutGroup-regularWithoutGroup,signupEmptyExplicit:result.signupEmptyExplicit===true,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);state.status=full&&body?.staffing?.quality==='good'?'sent-good':'sent-partial';state.lastCapture={date:before,rows:rows.length,regular,regularWithoutGroup,groups,full,quality:body?.staffing?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};void reportGroupEvidence(before,rows);return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
+async function performScrape(options={}){state.running=true;state.status='reading';state.lastError='';const expected=clean(options.expectedDate||'');try{startObservation();const stableBefore=await waitStable();const before=domDisplayedDate();if(!before)throw new Error('Could not identify the rendered ListView date.');if(expected&&before!==expected)throw new Error(`CrewSense rendered ${before}, not requested ${expected}.`);const result=await sweep();const stableAfter=await waitStable(6000);const after=domDisplayedDate();if(!after||before!==after)throw new Error(`Rendered date changed during scrape (${before||'unknown'} â†’ ${after||'unknown'}).`);if(expected&&after!==expected)throw new Error(`CrewSense rendered ${after}, not requested ${expected}.`);const rows=result.rows,regularRows=regularCensusRows(rows,before),regular=regularRows.length,rawRegularWithoutGroup=regularRows.filter(r=>!explicitGroupLabel(r.assignmentGroup)).length,regularWithoutGroup=censusUnresolvedRegularRows(rows,before).length,groups=new Set(rows.map(r=>r.assignmentGroup).filter(Boolean)).size,noLoading=!loadingVisible(),independentlyStable=(!stableBefore||!stableAfter)&&await independentlyVerifyStableRoster(before,result),stableSweep=(stableBefore&&stableAfter||independentlyStable)&&noLoading&&result.scrollSweepComplete&&rows.length>=MIN_ROWS&&regular>=MIN_REGULAR&&groups>=MIN_GROUPS,full=stableSweep&&regularWithoutGroup===0,digest=hash32(JSON.stringify(rows.map(r=>[r.personId,r.assignmentGroup,r.rawText]).sort())),capturedAt=new Date().toISOString(),payload={batchId:`unified:${before}:${Date.now()}:${digest}`,capturedAt,sourceVersion:`vector-bridge-${VERSION}`,pageMode:'ListView',captureComplete:full,diagnostics:{pageStableBefore:stableBefore||independentlyStable,pageStableAfter:stableAfter||independentlyStable,pageStable:(stableBefore&&stableAfter)||independentlyStable,independentRosterVerified:independentlyStable,allVisibleGroupsScanned:result.scrollSweepComplete,scrollSweepComplete:result.scrollSweepComplete,noLoadingIndicator:noLoading,dateConfidence:'high',dateSource:'rendered-dom',expectedDate:expected||null,visibleScheduleRows:rows.length,candidateRegularRows:regular,regularRowsWithoutGroup:rawRegularWithoutGroup,unresolvedRegularRowsWithoutGroup:regularWithoutGroup,reciprocalTradeRows:rawRegularWithoutGroup-regularWithoutGroup,signupEmptyExplicit:result.signupEmptyExplicit===true,groupCount:groups,scroller:result.scroller},days:[{workDate:before,shiftLabel:'',rows}]};const body=await sendCapture(payload);
+const receipt=body?.staffing;
+const accepted=receipt?.accepted===true&&receipt.batchId===payload.batchId;
+const signupVerified=accepted&&Array.isArray(receipt.signups)&&receipt.signups.some(signup=>
+  signup?.workDate===before&&signup.batchId===`signup:${payload.batchId}:${before}`&&signup.accepted===true&&signup.quality==='good'
+);
+const sourceReview=accepted&&receipt.quality==='partial'&&stableSweep&&regularWithoutGroup>0&&signupVerified;
+state.status=accepted&&full&&receipt.quality==='good'?'sent-good':sourceReview?'source-review':'sent-partial';
+state.lastCapture={date:before,rows:rows.length,regular,regularWithoutGroup,groups,full,signupVerified,quality:receipt?.quality||'unknown',at:capturedAt,sourceVersion:`vector-bridge-${VERSION}`};void reportGroupEvidence(before,rows);return status()}catch(e){state.status='error';state.lastError=clean(e?.message||e);throw e}finally{stopObservation();state.running=false;state.currentPromise=null}}
 function scrapeNow(options={}){if(state.currentPromise)return state.currentPromise;state.currentPromise=performScrape(options);return state.currentPromise}
 function status(){return{paired:paired(),running:state.running,status:state.status,lastCapture:state.lastCapture,lastError:state.lastError,renderedDate:domDisplayedDate(),version:VERSION}}
 function mutationRelevant(m){const target=m.target?.nodeType===1?m.target:m.target?.parentElement;if(target&&ownElement(target))return false;if(m.type==='childList'){const nodes=[...m.addedNodes,...m.removedNodes];if(nodes.length&&nodes.every(n=>{const el=n.nodeType===1?n:n.parentElement;return el?ownElement(el):false}))return false}return true}
@@ -371,7 +379,7 @@ window.MVCI_REBEL_SCOUT_STAFFING={version:VERSION,configure,scrapeNow,captureSig
 
   if (window.MVCI_REBEL_SCOUT_OT) return;
 
-  const VERSION = '1.1.57';
+  const VERSION = '1.1.58';
   const ENDPOINT = 'https://base44.app/api/apps/6aa6b7634a031657377d4fad/functions/telemetryBridge';
   const PAIR_KEY = 'vectorOvertimeCollectorPairing_v1';
   const SHARED_PAIR_KEY = 'vectorStaffingCollectorPairing_v1';
@@ -650,7 +658,7 @@ GM_deleteValue('rebelScoutActionInputV1');
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT_ACTIONS)return;
-const VERSION='1.1.57';
+const VERSION='1.1.58';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 const STATE_KEY='rebelScoutActionInputV1';
 const SYNC_KEY='rebelScoutSyncQueueV1';
@@ -1006,7 +1014,7 @@ window.MVCI_REBEL_SCOUT_ACTIONS=Object.freeze({
 (function(){
 'use strict';
 if(window.top!==window.self||window.MVCI_REBEL_SCOUT)return;
-const VERSION='1.1.57';
+const VERSION='1.1.58';
 const core=window.MVCI_REBEL_SCOUT_CORE;
 function compareScoutVersions(a,b){
  const digits=v=>String(v||'').split('.').map(x=>Number(x)||0);
@@ -1226,10 +1234,29 @@ function chooseStaffingReport(){
   };
   document.documentElement.appendChild(input);input.click();
 }
-function mergeNewNeeded(q,plan){const hardSafety=Math.max(1,Number(q.hardSafetyMax)||250),budget=Number(q.schemaVersion)>=3?Math.max(1,Math.min(hardSafety,Number(q.sessionBudget)||18)):hardSafety,done=new Set(q.successKeys||[]),failed=new Set((q.finalFailures||[]).map(x=>x.key)),existing=new Set((q.items||[]).slice(q.index||0).map(itemKey)),session=new Set(q.sessionKeys||[]);for(const k of done)session.add(k);for(const k of failed)session.add(k);for(const k of existing)session.add(k);let added=0;for(const raw of(plan?.worklist||[])){if(session.size>=budget)break;const type=raw.type==='staffing'?'staffing':raw.type==='overtime'?'overtime':raw.type==='ranking'?'overtime':raw.type;const item={...raw,type};if(!['staffing','overtime'].includes(item.type)||!/^(20\d{2})-\d{2}-\d{2}$/.test(clean(item.workDate)))continue;const k=itemKey(item);if(done.has(k)||failed.has(k)||existing.has(k)||session.has(k))continue;q.items.push(item);existing.add(k);session.add(k);added++}q.sessionKeys=[...session];q.totalAdded=session.size;return added}
+function mergeNewNeeded(q,plan){const hardSafety=Math.max(1,Number(q.hardSafetyMax)||250),budget=Number(q.schemaVersion)>=3?Math.max(1,Math.min(hardSafety,Number(q.sessionBudget)||18)):hardSafety,done=new Set([...(q.successKeys||[]),...(q.results||[]).filter(result=>result.sourceReview).map(result=>result.key)]),failed=new Set((q.finalFailures||[]).map(x=>x.key)),existing=new Set((q.items||[]).slice(q.index||0).map(itemKey)),session=new Set(q.sessionKeys||[]);for(const k of done)session.add(k);for(const k of failed)session.add(k);for(const k of existing)session.add(k);let added=0;for(const raw of(plan?.worklist||[])){if(session.size>=budget)break;const type=raw.type==='staffing'?'staffing':raw.type==='overtime'?'overtime':raw.type==='ranking'?'overtime':raw.type;const item={...raw,type};if(!['staffing','overtime'].includes(item.type)||!/^(20\d{2})-\d{2}-\d{2}$/.test(clean(item.workDate)))continue;const k=itemKey(item);if(done.has(k)||failed.has(k)||existing.has(k)||session.has(k))continue;q.items.push(item);existing.add(k);session.add(k);added++}q.sessionKeys=[...session];q.totalAdded=session.size;return added}
 async function navigateFor(item,q){const date=item.workDate,key=itemKey(item);if(item.type==='staffing'){if(!isListView()){location.assign(listViewUrl(date));return false}if(actualVisibleDate()===date)return true;const h=targetHash(date);q.navReloads=q.navReloads||{};if(location.hash===h){try{await waitForTargetDate(date,'staffing',30000);if(q.navReloads)delete q.navReloads[key];saveQueue(q);return true}catch(e){q.navReloads[key]=(Number(q.navReloads[key])||0)+1;saveQueue(q);if(q.navReloads[key]>2)throw new Error(`CrewSense did not render ${date} after waiting on the already-correct ListView URL (${actualVisibleDate()||'no rendered date detected'}).`);location.reload();return false}}location.hash=h;await waitForTargetDate(date,'staffing');if(q.navReloads)delete q.navReloads[key];saveQueue(q);return true}
 if(!isRankingPage()||actualVisibleDate()!==date){const target=rankingUrl(date);q.navReloads=q.navReloads||{};if(location.href===target){try{await waitForTargetDate(date,'overtime',30000);if(q.navReloads)delete q.navReloads[key];saveQueue(q);return true}catch(e){q.navReloads[key]=(Number(q.navReloads[key])||0)+1;saveQueue(q);if(q.navReloads[key]>2)throw new Error(`OT Rankings did not render ${date} after waiting on the already-correct URL (${actualVisibleDate()||'no rendered date detected'}).`);location.reload();return false}}location.assign(target);return false}return true}
-async function collectStaffing(date){await waitForTargetDate(date,'staffing');const api=window.MVCI_REBEL_SCOUT_STAFFING;if(!api?.scrapeNow)throw new Error('Rebel Scout staffing collector is unavailable.');await wait(650);const started=Date.now();let thrown='';try{await api.scrapeNow({expectedDate:date})}catch(e){thrown=clean(e?.message||e)}const s=api.status?.()||{},fresh=s.lastCapture?.date===date&&Date.parse(s.lastCapture?.at||'')>=started-1000,last=s.lastError||thrown||(fresh?s.status+'; '+s.lastCapture.groups+' groups, '+(s.lastCapture.regularWithoutGroup??'unknown')+' regular rows without groups':s.status)||'unknown';if(s.status==='sent-good'&&fresh)return `Staffing ${date}: ${s.lastCapture.rows} rows, ${s.lastCapture.regular} regular full-duty.`;throw new Error(`Staffing ${date} did not pass the full-census verification (${last}).`)}
+async function collectStaffing(date, requiresSignup=false){
+  await waitForTargetDate(date,'staffing');
+  const api=window.MVCI_REBEL_SCOUT_STAFFING;
+  if(!api?.scrapeNow)throw new Error('Rebel Scout staffing collector is unavailable.');
+  await wait(650);
+  const started=Date.now();
+  const result=await api.scrapeNow({expectedDate:date});
+  const capture=result?.lastCapture;
+  const fresh=capture?.date===date&&Date.parse(capture.at||'')>=started-1000;
+  if(fresh&&result.status==='source-review'&&capture.signupVerified){
+    const count=capture.regularWithoutGroup;
+    return {sourceReview:true,message:`Staffing ${date} needs review. ${count} regular duty row${count===1?' has':'s have'} no verified assignment. OT signups verified.`};
+  }
+  if(fresh&&result.status==='sent-good'){
+    if(requiresSignup&&!capture.signupVerified)throw new Error(`OT signup list for ${date} did not pass verification.`);
+    return {message:`Staffing ${date}: ${capture.rows} rows, ${capture.regular} regular full-duty.`};
+  }
+  const detail=result?.lastError||(fresh?`${result.status}; ${capture.groups} groups, ${capture.regularWithoutGroup??'unknown'} regular rows without groups`:result?.status)||'unknown';
+  throw new Error(`Staffing ${date} did not pass the full-census verification (${detail}).`);
+}
 async function collectOvertime(date){await waitForTargetDate(date,'overtime');const api=window.MVCI_REBEL_SCOUT_OT;if(!api?.captureRanking)throw new Error('Rebel Scout overtime collector is unavailable.');const r=await api.captureRanking({force:true,expectedDate:date});if(r?.ranking?.quality==='good'&&api.state?.status==='sent-good')return `OT priority ${date}: accepted.`;throw new Error(`OT priority ${date} did not pass verification (${r?.error||r?.ranking?.quality||'unknown'}).`)}
 function reconcileVerifiedStaffingFailures(q,plan){
   if(!Array.isArray(plan?.captures) || !Array.isArray(plan?.worklist) ||
@@ -1244,7 +1271,7 @@ function reconcileVerifiedStaffingFailures(q,plan){
   const recovered=[];
   q.finalFailures=(q.finalFailures||[]).filter(f=>{
     const key=String(f?.key||'');
-    if(!successful.has(key)||active.has(key))return true;
+    if(f.requiresSignup||!successful.has(key)||active.has(key))return true;
     recovered.push(key);
     if(!q.successKeys.includes(key))q.successKeys.push(key);
     return false;
@@ -1254,7 +1281,7 @@ function reconcileVerifiedStaffingFailures(q,plan){
 }
 async function verifyFailedStaffingDates(q){
   const dates=[...new Set((q.finalFailures||[])
-    .map(f=>String(f.key||'').match(/^staffing:(20\d{2}-\d{2}-\d{2})$/)?.[1])
+    .filter(f=>!f.requiresSignup).map(f=>String(f.key||'').match(/^staffing:(20\d{2}-\d{2}-\d{2})$/)?.[1])
     .filter(Boolean))].slice(0,18);
   if(!dates.length)return 0;
   const result=await core.request('?action=verify-staffing-captures&dates='+encodeURIComponent(dates.join(',')));
@@ -1269,8 +1296,80 @@ async function verifyFailedStaffingDates(q){
     captures,worklist:stillNeeded,config:{captureQueryTruncated:false}
   });
 }
-async function finishOrExtend(q){let plan;try{plan=await syncPlanReliable('final freshness',q.mode||'normal')}catch(e){let recovered=0;try{recovered=await verifyFailedStaffingDates(q)}catch(_){}q.active=false;q.completedAt=Date.now();q.finalServerCheckError=clean(e?.message||e);saveQueue(q);releaseLock();recordDailyReview(q,false,q.finalServerCheckError);const good=(q.successKeys||[]).length,fail=q.finalFailures||[];if(fail.length)saveStatus(`Collection finished ${good} checks${recovered?` (including ${recovered} server-confirmed after local warnings)`:''}; ${fail.length} still failed after retries. Final server freshness check was unavailable (${q.finalServerCheckError}). ${fail.slice(0,2).map(x=>`${x.key}: ${x.message}`).join(' | ')}`,'error');else saveStatus(`Collection completed ${good} verified checks${recovered?` (including ${recovered} confirmed through the date-only server check)`:''}. Final server freshness check was unavailable (${q.finalServerCheckError}), so Scout could not ask whether any additional stale dates remain.`,'info');return true}const recovered=reconcileVerifiedStaffingFailures(q,plan);if(Number(q.schemaVersion)>=3){q.active=false;q.completedAt=Date.now();q.finalServerCheckError='';q.remainingServerRequested=Array.isArray(plan?.worklist)?plan.worklist.length:0;saveQueue(q);releaseLock();const good=(q.successKeys||[]).length,fail=q.finalFailures||[],remain=Number(q.remainingServerRequested)||0;recordDailyReview(q,fail.length===0&&remain===0,fail.length?fail[0].message:remain+' outstanding after review');if(fail.length)saveStatus(`Background batch finished: ${good} verified${recovered?` (${recovered} independently confirmed by the server)`:''}; ${fail.length} failed after retries; ${remain} server-requested check${remain===1?'':'s'} remain for a later batch. ${fail.slice(0,2).map(x=>`${x.key}: ${x.message}`).join(' | ')}`,'error');else if(remain)saveStatus(`Background batch complete: ${good} checks verified${recovered?` (${recovered} independently confirmed by the server after a local warning)`:''}. ${remain} server-requested check${remain===1?'':'s'} remain and are deferred to the next sync.`,'info');else saveStatus(`Sync complete. ${good} required checks succeeded and the server reports no remaining missing/stale data.`,'success');return true}const added=mergeNewNeeded(q,plan),hard=Math.max(1,Number(q.hardSafetyMax)||250),atCap=(Number(q.totalAdded)||0)>=hard;if(added){saveQueue(q);return false}q.active=false;q.completedAt=Date.now();q.finalServerCheckError='';saveQueue(q);releaseLock();const good=(q.successKeys||[]).length,fail=q.finalFailures||[];if(fail.length)saveStatus(`Sync completed ${good} checks; ${fail.length} still failed after retries. ${fail.slice(0,2).map(x=>`${x.key}: ${x.message}`).join(' | ')}`,'error');else if(atCap&&(plan?.worklist||[]).some(raw=>!new Set(q.sessionKeys||[]).has(`${raw.type==='ranking'?'overtime':raw.type}:${raw.workDate}`)))saveStatus(`Sync reached the whole-session safety ceiling of ${hard} unique checks. ${good} succeeded; remaining server-requested work is deferred to the next manual sync.`,'info');else saveStatus(`Sync complete. ${good} required checks succeeded and the server reports no remaining missing/stale data.`,'success');return true}
-async function runQueue(){if(state.runner)return;state.runner=true;try{while(true){let q=queue();if(!q.active)return;if(!ownLock(false)){saveStatus('Sync is already running in another CrewSense tab.','info');return}pulseLock();if(q.index>=q.items.length){if(await finishOrExtend(q))return;q=queue();continue}const item=q.items[q.index],key=itemKey(item),date=item.workDate;state.busy=true;saveStatus(`Syncing ${q.index+1}/${q.items.length}: ${item.type==='staffing'?'staffing':'OT priority'} ${date}`,'info');let navigated=await navigateFor(item,q);if(!navigated)return;let ok=true,message='';try{message=item.type==='staffing'?await collectStaffing(date):await collectOvertime(date)}catch(e){ok=false;message=clean(e?.message||e)}q=queue();q.results=q.results||[];q.successKeys=q.successKeys||[];q.finalFailures=q.finalFailures||[];q.attempts=q.attempts||{};q.results.push({key,ok,message,at:Date.now()});if(ok){if(!q.successKeys.includes(key))q.successKeys.push(key);if(q.navReloads)delete q.navReloads[key]}else{q.attempts[key]=(Number(q.attempts[key])||0)+1;if(q.attempts[key]<MAX_ATTEMPTS)q.items.push({...item,retry:q.attempts[key]});else if(!q.finalFailures.some(x=>x.key===key))q.finalFailures.push({key,message,attempts:q.attempts[key]})}q.index++;saveQueue(q);state.busy=false;await wait(document.hidden?1100:400)} }catch(e){
+function staffingReviewDates(q,plan){
+  const dates = new Set(plan?.deferredSourceReview||[]);
+  for(const result of q.results||[]){
+    if(result.sourceReview&&!q.successKeys?.includes(result.key)){
+      dates.add(result.key.slice('staffing:'.length));
+    }
+  }
+  return dates;
+}
+function staffingReviewSummary(q,plan){
+  const count=staffingReviewDates(q,plan).size;
+  return count ? ` ${count} staffing date${count===1?' needs':'s need'} assignment review. OT signup status is tracked separately.` : '';
+}
+async function finishOrExtend(q){
+  let plan;
+  try{
+    plan=await syncPlanReliable('final freshness',q.mode||'normal');
+  }catch(e){
+    let recovered=0;
+    try{recovered=await verifyFailedStaffingDates(q)}catch(_){}
+    q.active=false;
+    q.completedAt=Date.now();
+    q.finalServerCheckError=clean(e?.message||e);
+    saveQueue(q);
+    releaseLock();
+    recordDailyReview(q,false,q.finalServerCheckError);
+    const good=(q.successKeys||[]).length,fail=q.finalFailures||[];
+    const serverError=`Final server freshness check was unavailable (${q.finalServerCheckError}).`;
+    const confirmed=recovered?` (${recovered} independently confirmed by the server)`:'';
+    const review=staffingReviewSummary(q);
+    if(fail.length){
+      saveStatus(`Collection finished: ${good} verified${confirmed}; ${fail.length} failed after retries.${review} ${serverError} ${fail.slice(0,2).map(x=>`${x.key}: ${x.message}`).join(' | ')}`,'error');
+    }else{
+      saveStatus(`Collection finished: ${good} verified${confirmed}.${review} ${serverError} Remaining check count is unknown.`,'info');
+    }
+    return true;
+  }
+  const recovered=reconcileVerifiedStaffingFailures(q,plan);
+  const bounded=Number(q.schemaVersion)>=3;
+  if(!bounded&&mergeNewNeeded(q,plan)){saveQueue(q);return false}
+
+  q.active=false;
+  q.completedAt=Date.now();
+  q.finalServerCheckError='';
+  const remain=Array.isArray(plan?.worklist)?plan.worklist.length:0;
+  if(bounded)q.remainingServerRequested=remain;
+  saveQueue(q);
+  releaseLock();
+  const good=(q.successKeys||[]).length,fail=q.finalFailures||[];
+  const review=staffingReviewSummary(q,plan);
+  if(bounded)recordDailyReview(q,fail.length===0&&remain===0,fail.length?fail[0].message:review.trim()||remain+' outstanding after review');
+  const confirmed=recovered?` (${recovered} independently confirmed by the server)`:'';
+  const outstanding=remain?` ${remain} server-requested check${remain===1?' remains':'s remain'} for a later batch.`:'';
+  if(fail.length){
+    saveStatus(`Background batch finished: ${good} verified${confirmed}; ${fail.length} failed after retries.${review}${outstanding} ${fail.slice(0,2).map(x=>`${x.key}: ${x.message}`).join(' | ')}`,'error');
+  }else if(remain||review){
+    saveStatus(`Background batch complete: ${good} checks verified${confirmed}.${review}${outstanding}`,'info');
+  }else{
+    saveStatus(`Sync complete. ${good} required checks succeeded and the server reports no remaining missing/stale data.`,'success');
+  }
+  return true;
+}
+async function runQueue(){if(state.runner)return;state.runner=true;try{while(true){let q=queue();if(!q.active)return;if(!ownLock(false)){saveStatus('Sync is already running in another CrewSense tab.','info');return}pulseLock();if(q.index>=q.items.length){if(await finishOrExtend(q))return;q=queue();continue}const item=q.items[q.index],key=itemKey(item),date=item.workDate;state.busy=true;saveStatus(`Syncing ${q.index+1}/${q.items.length}: ${item.type==='staffing'?'staffing':'OT priority'} ${date}`,'info');let navigated=await navigateFor(item,q);if(!navigated)return;let ok=true,message='',sourceReview=false;
+const requiresSignup=item.reason==='missing_signup_repair';
+try{
+  if(item.type==='staffing'){
+    const result=await collectStaffing(date,requiresSignup);
+    message=result.message;
+    sourceReview=result.sourceReview===true;
+    ok=!sourceReview;
+  }else{
+    message=await collectOvertime(date);
+  }
+}catch(e){ok=false;message=clean(e?.message||e)}q=queue();q.results=q.results||[];q.successKeys=q.successKeys||[];q.finalFailures=q.finalFailures||[];q.attempts=q.attempts||{};q.results.push({key,ok,message,sourceReview,at:Date.now()});if(sourceReview){if(q.navReloads)delete q.navReloads[key]}else if(ok){if(!q.successKeys.includes(key))q.successKeys.push(key);if(q.navReloads)delete q.navReloads[key]}else{q.attempts[key]=(Number(q.attempts[key])||0)+1;if(q.attempts[key]<MAX_ATTEMPTS)q.items.push({...item,retry:q.attempts[key]});else if(!q.finalFailures.some(x=>x.key===key))q.finalFailures.push({key,message,attempts:q.attempts[key],requiresSignup})}q.index++;saveQueue(q);state.busy=false;await wait(document.hidden?1100:400)} }catch(e){
   saveStatus(`Sync stopped: ${clean(e?.message||e)}`,'error');
   const q=queue();
   if(q.active&&q.mode==='daily-review'){
@@ -1278,7 +1377,7 @@ async function runQueue(){if(state.runner)return;state.runner=true;try{while(tru
     recordDailyReview(q,false,clean(e?.message||e));releaseLock();
   }
 }finally{state.runner=false;state.busy=false;render()}}
-async function startSync(mode='normal'){if(!core.paired()){saveStatus('Pair Rebel Scout before syncing.','error');return}if(!ownLock(false)){saveStatus('Sync is already running in another CrewSense tab.','info');return}const old=queue();if(old.active){state.open=true;set('rebelScoutExpandedV1',true);saveStatus('Resuming existing read-only Scout sync; progress will appear here.','info');runQueue();return}state.busy=true;state.open=true;set('rebelScoutExpandedV1',true);saveStatus('Contacting Rebel Command for the latest read-only staffing/OT sync plan...','info');try{const plan=await syncPlanReliable('initial',mode),hard=Math.max(1,Number(plan?.config?.hardSafetyMaxChecks)||250),budget=Math.max(1,Math.min(hard,Number(plan?.config?.legacyMaxDatesPerSession)||18)),q={schemaVersion:3,mode,operationalDate:mode==='daily-review'?currentOperationalDate():'',active:true,startedAt:Date.now(),index:0,items:[],results:[],successKeys:[],finalFailures:[],attempts:{},navReloads:{},hardSafetyMax:hard,sessionBudget:budget,sessionKeys:[],totalAdded:0};mergeNewNeeded(q,plan);q.active=q.items.length>0;saveQueue(q);if(!q.active){releaseLock();recordDailyReview(q,true,'All selected dates already current');saveStatus('All selected dates already current. No scan required.','success');return}state.open=true;set('rebelScoutExpandedV1',true);render();saveStatus(`Background Scout batch started: ${q.items.length} highest-priority checks (session budget ${budget}). Keep this CrewSense tab open; you can work in other tabs while Scout runs.`,'info');runQueue()}catch(e){releaseLock();if(mode==='daily-review')recordDailyReview({mode,operationalDate:currentOperationalDate()},false,clean(e?.message||e));saveStatus(`Sync could not start: ${clean(e?.message||e)}`,'error')}finally{state.busy=false;render()}}
+async function startSync(mode='normal'){if(!core.paired()){saveStatus('Pair Rebel Scout before syncing.','error');return}if(!ownLock(false)){saveStatus('Sync is already running in another CrewSense tab.','info');return}const old=queue();if(old.active){state.open=true;set('rebelScoutExpandedV1',true);saveStatus('Resuming existing read-only Scout sync; progress will appear here.','info');runQueue();return}state.busy=true;state.open=true;set('rebelScoutExpandedV1',true);saveStatus('Contacting Rebel Command for the latest read-only staffing/OT sync plan...','info');try{const plan=await syncPlanReliable('initial',mode),hard=Math.max(1,Number(plan?.config?.hardSafetyMaxChecks)||250),budget=Math.max(1,Math.min(hard,Number(plan?.config?.legacyMaxDatesPerSession)||18)),q={schemaVersion:3,mode,operationalDate:mode==='daily-review'?currentOperationalDate():'',active:true,startedAt:Date.now(),index:0,items:[],results:[],successKeys:[],finalFailures:[],attempts:{},navReloads:{},hardSafetyMax:hard,sessionBudget:budget,sessionKeys:[],totalAdded:0};mergeNewNeeded(q,plan);q.active=q.items.length>0;saveQueue(q);if(!q.active){releaseLock();recordDailyReview(q,true,'All selected dates already current');const review=staffingReviewSummary(q,plan);saveStatus('No scan required.'+review+(review?'':' All selected dates already current.'),review?'info':'success');return}state.open=true;set('rebelScoutExpandedV1',true);render();saveStatus(`Background Scout batch started: ${q.items.length} highest-priority checks (session budget ${budget}). Keep this CrewSense tab open; you can work in other tabs while Scout runs.`,'info');runQueue()}catch(e){releaseLock();if(mode==='daily-review')recordDailyReview({mode,operationalDate:currentOperationalDate()},false,clean(e?.message||e));saveStatus(`Sync could not start: ${clean(e?.message||e)}`,'error')}finally{state.busy=false;render()}}
 // Enterprise worker: exactly ONE current operational-day full-census
 // ListView capture. It uses the existing authenticated Scout collector and
 // persistent queue, rather than a new browser, new login, or 18-date sync.
@@ -1439,3 +1538,4 @@ window.MVCI_ENTERPRISE_STAFFING_BRIDGE={role:ROLE,status:()=>({
   dedicated:true,tabId,hasLease:!!readLease()
 })};
 })();
+

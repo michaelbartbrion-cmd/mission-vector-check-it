@@ -33,7 +33,7 @@ test('Malformed endpoint response fails closed rather than asserting sync comple
 });
 test('Full sync plan failure only triggers date-level verification and still reports unknown remaining work',()=>{
  const flow=src.slice(src.indexOf('async function finishOrExtend(q){'),src.indexOf('async function runQueue(){'));
- assert.match(flow,/catch\(e\)\{let recovered=0;try\{recovered=await verifyFailedStaffingDates\(q\)\}/);
+ assert.match(flow,/catch\(e\)\{\s*let recovered=0;\s*try\{recovered=await verifyFailedStaffingDates\(q\)\}/);
  assert.match(flow,/Final server freshness check was unavailable/);
- assert.match(flow,/so Scout could not ask whether any additional stale dates remain/);
+ assert.match(flow,/Remaining check count is unknown/);
 });
